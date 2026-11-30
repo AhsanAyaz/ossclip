@@ -3,6 +3,7 @@ import type { PlayerRef } from "@remotion/player";
 import type { KeptSpan, Layout, SceneCue, Segment, TimeMap } from "@ossclip/core/browser";
 import { chipMenuLabels, removalSeams, type RemovalSeam } from "./cleanup";
 import { planTakeTrim, type TakeTrimResult } from "./takeTrim";
+import { planSeamTrim, type SeamTrimResult } from "./seamTrim";
 import { ContextMenu } from "./ContextMenu";
 import {
   applySnap,
@@ -563,6 +564,23 @@ export const Timeline: React.FC<TimelineProps> = ({
     },
     [pinSourceSec],
   );
+  // A cut seam's grip gesture (seamTrim.ts): the handle that exists even
+  // where a graphic covers the take, so no take handle does.
+  const seamTrimRef = useRef<{
+    index: number;
+    side: "start" | "end";
+    src: { startSec: number; endSec: number };
+    spans: readonly KeptSpan[];
+    seamSec: number;
+    startContentX: number;
+    result: SeamTrimResult | null;
+  } | null>(null);
+  const [seamTrimPreview, setSeamTrimPreview] = useState<{
+    index: number;
+    seamSec: number;
+    deltaSec: number;
+    mode: "cut" | "restore" | null;
+  } | null>(null);
   const scrubbingRef = useRef(false);
   const blockPressRef = useRef<BlockPress | null>(null);
   const [frame, setFrame] = useState(0);
@@ -950,6 +968,27 @@ export const Timeline: React.FC<TimelineProps> = ({
         }
         return;
       }
+      const seamTrim = seamTrimRef.current;
+      if (seamTrim) {
+        const tr = trackRef.current?.getBoundingClientRect();
+        if (!tr || durationSec <= 0 || tr.width <= 0) return;
+        const deltaSec = ((e.clientX - tr.left - seamTrim.startContentX) / tr.width) * durationSec;
+        const result = planSeamTrim({
+          side: seamTrim.side,
+          index: seamTrim.index,
+          src: seamTrim.src,
+          spans: seamTrim.spans,
+          deltaSec,
+        });
+        seamTrim.result = result;
+        setSeamTrimPreview({
+          index: seamTrim.index,
+          seamSec: seamTrim.seamSec,
+          deltaSec: result.deltaSec,
+          mode: result.mode,
+        });
+        return;
+      }
       const trim = takeTrimRef.current;
       if (trim) {
         const tr = trackRef.current?.getBoundingClientRect();
@@ -1087,6 +1126,17 @@ export const Timeline: React.FC<TimelineProps> = ({
         // yanking the playhead away from wherever the user had parked it
         // (field report 2026-08-07). Seeking lives on the intentional
         // surfaces only: the ruler and the bare track background.
+        return;
+      }
+      const seamTrim = seamTrimRef.current;
+      if (seamTrim) {
+        seamTrimRef.current = null;
+        setSeamTrimPreview(null);
+        const plan = seamTrim.result?.plan ?? null;
+        // A grip press with no travel plans nothing: Restore-whole stays the
+        // seam line's own click, never a grip's.
+        if (plan?.kind === "resize") edits.resizeCut(plan.index, plan.src);
+        else if (plan?.kind === "remove") edits.restoreChunk(plan.index);
         return;
       }
       const trim = takeTrimRef.current;
@@ -2041,8 +2091,64 @@ export const Timeline: React.FC<TimelineProps> = ({
               // misleading Restore target; nothing is lost — the entry is
               // untouched and gets its seam back the moment `spans` loads.
               if (spans.length === 0) return null;
-              const seamPct = pct(sourceToOutputClamped(spans, cut.src.startSec));
+              const seamSec = sourceToOutputClamped(spans, cut.src.startSec);
+              const seamPct = pct(seamSec);
+              const cutSrc = cut.src;
+              // Grips beside the seam (seamTrim.ts): drag to move this cut's
+              // edges, the handle that works even under a graphic.
+              const beginSeamTrim = (side: "start" | "end") => (e: React.MouseEvent) => {
+                e.stopPropagation();
+                e.preventDefault();
+                const track = trackRef.current;
+                if (!track) return;
+                seamTrimRef.current = {
+                  index: i,
+                  side,
+                  src: { startSec: cutSrc.startSec, endSec: cutSrc.endSec },
+                  spans,
+                  seamSec,
+                  startContentX: e.clientX - track.getBoundingClientRect().left,
+                  result: null,
+                };
+                setSeamTrimPreview({ index: i, seamSec, deltaSec: 0, mode: null });
+              };
+              const live = seamTrimPreview !== null && seamTrimPreview.index === i ? seamTrimPreview : null;
+              const bandFrom = live ? Math.min(live.seamSec, live.seamSec + live.deltaSec) : 0;
+              const bandTo = live ? Math.max(live.seamSec, live.seamSec + live.deltaSec) : 0;
               return (
+                <React.Fragment key={`cut-${i}-${cut.startSec}-${cut.endSec}`}>
+                  {live && live.mode !== null ? (
+                    <div
+                      data-testid={`timeline-cut-seam-trim-${i}`}
+                      style={{
+                        ...seamTrimBand,
+                        left: `${pct(bandFrom)}%`,
+                        width: `${durationSec > 0 ? ((bandTo - bandFrom) / durationSec) * 100 : 0}%`,
+                        background: live.mode === "cut" ? "#FF5C5C55" : "#3DDC8455",
+                        borderColor: live.mode === "cut" ? "#FF5C5C" : "#3DDC84",
+                      }}
+                    >
+                      <span style={seamTrimLabel}>
+                        {live.mode === "cut" ? "cut" : "bring back"} {Math.abs(live.deltaSec).toFixed(2)}s
+                      </span>
+                    </div>
+                  ) : null}
+                  <div
+                    data-testid={`timeline-cut-seam-start-${i}`}
+                    title="Drag: left cuts more before this cut, right brings its start back"
+                    onMouseDown={beginSeamTrim("start")}
+                    style={{ ...seamGrip, left: `calc(${seamPct}% - 15px)`, borderRadius: "3px 0 0 3px" }}
+                  >
+                    ‹
+                  </div>
+                  <div
+                    data-testid={`timeline-cut-seam-end-${i}`}
+                    title="Drag: right cuts more after this cut, left brings its end back"
+                    onMouseDown={beginSeamTrim("end")}
+                    style={{ ...seamGrip, left: `calc(${seamPct}% + 6px)`, borderRadius: "0 3px 3px 0" }}
+                  >
+                    ›
+                  </div>
                 <div
                   key={`cut-${i}-${cut.startSec}-${cut.endSec}`}
                   data-testid={`timeline-cut-seam-${cut.startSec}-${cut.endSec}`}
@@ -2067,6 +2173,7 @@ export const Timeline: React.FC<TimelineProps> = ({
                 >
                   <div style={cutSeamLine} />
                 </div>
+                </React.Fragment>
               );
             })}
             {dragPreview ? (
@@ -2396,6 +2503,47 @@ const cutSeamHit: React.CSSProperties = {
   zIndex: 4,
   cursor: "pointer",
   pointerEvents: "auto",
+};
+
+/** A cut seam's drag grips (seamTrim.ts): small tabs either side of the
+ * restore line, narrow enough that the line's own click target stays. */
+const seamGrip: React.CSSProperties = {
+  position: "absolute",
+  top: "50%",
+  transform: "translateY(-50%)",
+  width: 9,
+  height: 18,
+  zIndex: 5,
+  cursor: "ew-resize",
+  pointerEvents: "auto",
+  background: "#FF5C5C",
+  color: "#fff",
+  fontSize: 11,
+  lineHeight: "17px",
+  textAlign: "center",
+  userSelect: "none",
+};
+
+/** What a seam drag will do, while dragging: red = cut more, green = bring back. */
+const seamTrimBand: React.CSSProperties = {
+  position: "absolute",
+  top: 0,
+  bottom: 0,
+  zIndex: 3,
+  border: "1px solid",
+  pointerEvents: "none",
+};
+
+const seamTrimLabel: React.CSSProperties = {
+  position: "absolute",
+  top: -16,
+  left: 0,
+  fontSize: 10,
+  whiteSpace: "nowrap",
+  color: "#fff",
+  background: "#000a",
+  padding: "0 3px",
+  borderRadius: 2,
 };
 
 /** The seam's actual paint — a thin tick, visually distinct from the struck
