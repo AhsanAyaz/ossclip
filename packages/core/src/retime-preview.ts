@@ -25,7 +25,7 @@
 import { ENTRY_LEAD_SEC, ITEM_LEAD_SEC, maxCueSec, minSceneSec } from "./assemble";
 import type { CaptionLine } from "./captions";
 import { applyCleanupChoices, type CleanupChoices } from "./cutlist";
-import { remapPoint, subtractRangesFromCutlist, type UserCut } from "./recut";
+import { remapPoint, absorbKeepIslands, subtractRangesFromCutlist, type UserCut } from "./recut";
 import type { SceneCue } from "./scene-schema";
 import type { Segment } from "./schema";
 import { mapFromKeptSpans, mapsClose, TimeMap, type KeptSpan } from "./timemap";
@@ -113,7 +113,9 @@ export function livePreviewMap(
       proposal.length > 0
         ? applyCleanupChoices(proposal, choices)
         : oldSpans.map((s) => ({ srcIn: s.srcIn, srcOut: s.srcOut, kind: "keep" as const }));
-    const newMap = new TimeMap(subtractRangesFromCutlist(rekept, ranges));
+    // absorbKeepIslands: produce's applyUserCuts runs the same pass, so a
+    // scrap the render will not play is not played here either.
+    const newMap = new TimeMap(absorbKeepIslands(subtractRangesFromCutlist(rekept, ranges)).cutlist);
     const oldMap = mapFromKeptSpans(oldSpans);
     // Choices that change nothing (a veto already baked into the last
     // produce's spans, a kept range overlapping no removal) are identity.

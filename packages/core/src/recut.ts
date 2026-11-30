@@ -292,6 +292,43 @@ export function resolveCutSourceRanges(
  * user cut exactly like an automatic one, with no separate report path
  * needed for "what got removed."
  */
+/**
+ * Below this, a kept piece between two removals — one of them the user's —
+ * is a cut that landed a little off, not footage anyone chose (AMA reel,
+ * 2026-11-30: a 0.22 s "if" between a silence cut and the user's cut of a
+ * retake, at 1:03 — a click and a stray frame, too short for a timeline
+ * block, so it could not be selected or deleted). Same value as
+ * fill.ts's MIN_TAKE_SEC: anything kept is long enough to get a block.
+ */
+export const MIN_KEEP_ISLAND_SEC = 0.3;
+
+/**
+ * Turn kept islands under MIN_KEEP_ISLAND_SEC into removals, when both
+ * neighbours are removals and at least one is the user's (`reason: "user"`):
+ * the island joins the user's cut. Islands between two automatic removals
+ * are the cleanup pass's own business and are left alone, so a run with no
+ * user cuts keeps its cutlist byte-identical. Adjacent removals are not
+ * merged — every segment keeps its bounds, only the island's kind changes.
+ *
+ * Pure; the same pass runs in produce (`applyUserCuts`) and the editor
+ * preview (`livePreviewMap`), so what the preview plays is what renders.
+ */
+export function absorbKeepIslands(cutlist: readonly Segment[]): { cutlist: Segment[]; absorbed: Segment[] } {
+  const out = cutlist.map((s) => ({ ...s }));
+  const absorbed: Segment[] = [];
+  for (let k = 1; k < out.length - 1; k++) {
+    const seg = out[k]!;
+    if (seg.kind !== "keep" || seg.srcOut - seg.srcIn >= MIN_KEEP_ISLAND_SEC - 1e-9) continue;
+    const prev = out[k - 1]!;
+    const next = out[k + 1]!;
+    if (prev.kind !== "remove" || next.kind !== "remove") continue;
+    if (prev.reason !== "user" && next.reason !== "user") continue;
+    absorbed.push({ ...seg });
+    out[k] = { srcIn: seg.srcIn, srcOut: seg.srcOut, kind: "remove", reason: "user", confidence: 1 };
+  }
+  return { cutlist: out, absorbed };
+}
+
 /** See the sliver comment inside `subtractRangesFromCutlist` — a keep this
  * short only ever comes from rounded cut edges meeting full-precision span
  * floats, and it crashes the Remotion player if it survives. */
@@ -425,9 +462,16 @@ export function applyUserCuts(
   let reports: string[] = [];
   if (doc.cuts.length > 0) {
     const resolved = resolveCutSourceRanges(doc.cuts, priorMap, map);
-    newCutlist = subtractRangesFromCutlist(cutlist, resolved.ranges);
+    const islands = absorbKeepIslands(subtractRangesFromCutlist(cutlist, resolved.ranges));
+    newCutlist = islands.cutlist;
     cuts = resolved.cuts;
     reports = resolved.reports;
+    for (const a of islands.absorbed) {
+      reports.push(
+        `kept scrap ${a.srcIn.toFixed(3)}–${a.srcOut.toFixed(3)}s (${((a.srcOut - a.srcIn) * 1000).toFixed(0)} ms) ` +
+          `between cuts joined the cut — too short to be footage anyone chose`,
+      );
+    }
   }
   const newMap = new TimeMap(newCutlist);
   const removedSec = map.outputDuration - newMap.outputDuration;
