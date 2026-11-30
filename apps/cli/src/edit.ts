@@ -1804,12 +1804,16 @@ export async function startEditServer(
    * batch), against the table as it is then: the author may edit a later
    * shot while an earlier one renders, as during Draw all.
    *
-   * Each shot saves its approval and starts NO run: a sync run per shot
-   * would replay produce N times for one result, and Render cannot start
-   * while the job holds the render child's turn anyway. The run is spawned
-   * in `after`, past the last save, when at least one shot was approved,
-   * Cancel included: a shot already approved is in storyboard.json, and a
-   * video not updated for it would disagree with the table until a Render.
+   * Each approved shot updates the video right away (2026-11-30): the
+   * timeline fills in as shots land instead of after the whole batch. The
+   * once-at-the-end rule (2026-11-21) priced a sync run as a full produce;
+   * with the caches warm it is a few seconds, against minutes for a shot's
+   * clip render. Runs never overlap: a shot approved while one runs marks
+   * the video `pending`, and the next shot — or `after`, which waits for the
+   * running replay — spawns one more for everything approved since. So the
+   * last run always replays the whole table, Cancel included: a shot already
+   * approved is in storyboard.json, and a video not updated for it would
+   * disagree with the table until a Render.
    */
   const startApproveShots = async (dir: string, ids: string[]): Promise<{ code: number; body: unknown }> => {
     const no = (code: number, error: string): { code: number; body: unknown } => ({ code, body: { ok: false, error } });
@@ -1830,6 +1834,32 @@ export async function startEditServer(
     if (renderChild) return no(409, "a render is running: approve once it has finished");
     const wordCount = cut.value.words.length;
     let approved = 0;
+    // An approval the video has not been updated for yet.
+    let pending = false;
+    const syncNow = async (ctx: JobContext): Promise<void> => {
+      if (renderChild) {
+        pending = true;
+        return;
+      }
+      const cmd = await readRecordedCommand(dir);
+      // From the load to the spawn nothing awaits: the run replays the
+      // table with every approval saved so far.
+      const sb = loadStoryboard(dir);
+      if (cmd === null || renderChild || sb === null) {
+        if (renderChild) {
+          pending = true;
+          return;
+        }
+        const why = cmd === null ? "command.json is gone" : "storyboard.json is gone";
+        ctx.log(`✗ approved, but the video was not updated: ${why}; press Render`);
+        pending = false;
+        return;
+      }
+      pending = false;
+      spawnRecordedRun(cmd, storyboardSyncArgs(healRecordedProduceArgs(cmd.args), sb.assetsDir), dir);
+      ctx.setSynced();
+      ctx.log("▸ updating the video");
+    };
     return startStoryboardJob(
       dir,
       "approve",
@@ -1861,22 +1891,16 @@ export async function startEditServer(
         saveStoryboard(dir, applyStoryboardEdit(current, { op: "approve", id, approval }, wordCount));
         approved += 1;
         ctx.log(`✓ ${id} approved: v${approval.version} at ${approval.durationSec} s`);
+        await syncNow(ctx);
         return { ok: true };
       },
       async (ctx) => {
-        if (approved === 0) return;
-        const cmd = await readRecordedCommand(dir);
-        // From the load to the spawn nothing awaits: the run replays the
-        // table with every approval this job saved.
-        const sb = loadStoryboard(dir);
-        if (cmd === null || renderChild || sb === null) {
-          const why = cmd === null ? "command.json is gone" : renderChild ? "a render is running" : "storyboard.json is gone";
-          ctx.log(`✗ approved, but the video was not updated: ${why}; press Render`);
-          return;
-        }
-        spawnRecordedRun(cmd, storyboardSyncArgs(healRecordedProduceArgs(cmd.args), sb.assetsDir), dir);
-        ctx.setSynced();
-        ctx.log("▸ updating the video");
+        if (approved === 0 || !pending) return;
+        // The last shot landed while a replay ran: wait it out, then one
+        // more run for everything since. The job reads as running until
+        // then, so the editor's end-of-job hand-off follows THIS run.
+        while (renderChild) await new Promise((r) => setTimeout(r, 250));
+        await syncNow(ctx);
       },
     );
   };

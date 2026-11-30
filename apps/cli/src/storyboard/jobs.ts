@@ -47,6 +47,13 @@ export interface StoryboardJobState {
    */
   synced: boolean;
   /**
+   * How many sync runs the job has spawned so far (2026-11-30). Approve
+   * updates the video after EACH approved shot, not once at the end, so the
+   * timeline fills in as shots land; the editor hands off to its render poll
+   * whenever this goes up, mid-job included.
+   */
+  syncs: number;
+  /**
    * A Plan again that ended ok: what the limits changed and the usage line,
    * which the panel shows under the table. On the job, not in a response,
    * so a panel reopened after the plan ended still shows them (§169).
@@ -133,6 +140,7 @@ export function createJobRunner(now: () => number): JobRunner {
         startedAt: now(),
         stopping: false,
         synced: false,
+        syncs: 0,
       };
       job = state;
       const log = (line: string): void => {
@@ -150,6 +158,7 @@ export function createJobRunner(now: () => number): JobRunner {
         },
         setSynced: () => {
           state.synced = true;
+          state.syncs += 1;
         },
       };
       return (async () => {

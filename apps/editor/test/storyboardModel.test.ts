@@ -24,8 +24,7 @@ import {
   wordIndexAtSourceTime,
   type ShotDetail,
   type StoryboardJobState,
-  type StoryboardRow,
-} from "../src/storyboardModel";
+  type StoryboardRow, newSyncRun } from "../src/storyboardModel";
 
 /** Ten words, one per second of source; word i runs i .. i+0.8. */
 const words = Array.from({ length: 10 }, (_, i) => ({ text: `w${i}`, start: i, end: i + 0.8 }));
@@ -640,5 +639,47 @@ describe("jobWatchStep: App's watcher reports a job's end once (§169)", () => {
 
   it("an old finished job read at page load is not an end: nothing was being followed", () => {
     expect(jobWatchStep(false, ended)).toEqual({ armed: false, ended: false });
+  });
+});
+
+describe("newSyncRun (per-shot video updates, 2026-11-30)", () => {
+  const job = (startedAt: number, syncs: number | undefined) =>
+    ({
+      kind: "approve",
+      shots: ["s1", "s2"],
+      current: "s2",
+      done: [],
+      lines: [],
+      calls: 0,
+      startedAt,
+      stopping: false,
+      synced: (syncs ?? 0) > 0,
+      ...(syncs !== undefined ? { syncs } : {}),
+    }) as StoryboardJobState;
+
+  it("fires when the running job starts another sync run, and only then", () => {
+    let r = newSyncRun(null, job(1, 0));
+    expect(r.started).toBe(false);
+    r = newSyncRun(r.seen, job(1, 1));
+    expect(r.started).toBe(true);
+    r = newSyncRun(r.seen, job(1, 1));
+    expect(r.started).toBe(false);
+    r = newSyncRun(r.seen, job(1, 2));
+    expect(r.started).toBe(true);
+  });
+
+  it("a new job's first run fires even with a higher count remembered from the last job", () => {
+    const old = newSyncRun(null, job(1, 3)).seen;
+    expect(newSyncRun(old, job(2, 1)).started).toBe(true);
+  });
+
+  it("a page opened mid-job hands off to the run already going", () => {
+    expect(newSyncRun(null, job(1, 2)).started).toBe(true);
+  });
+
+  it("an older server (no syncs field) never fires here, and no job keeps what was seen", () => {
+    expect(newSyncRun(null, job(1, undefined)).started).toBe(false);
+    const seen = { startedAt: 1, syncs: 1 };
+    expect(newSyncRun(seen, null)).toEqual({ seen, started: false });
   });
 });

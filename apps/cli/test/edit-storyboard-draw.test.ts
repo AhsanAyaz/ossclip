@@ -608,9 +608,9 @@ describe("storyboard approve and the sync run (plan B2a Task 4; §169)", () => {
     clip: `storyboard/${a.shotId}/approved.mov`,
     src: `clips/${a.shotId}.webm`,
   });
-  type SyncedJob = JobState & { synced: boolean };
+  type SyncedJob = JobState & { synced: boolean; syncs: number };
 
-  it("approve {ids}: each shot approved in order, then ONE sync run after the last save, and the job is synced", async () => {
+  it("approve {ids}: each shot approved in order, the video updated per shot (never overlapping), the last run replaying them all", async () => {
     const dir = await storyboardWorkdir();
     await drawnShot(dir, "s1");
     await drawnShot(dir, "s2");
@@ -625,7 +625,13 @@ describe("storyboard approve and the sync run (plan B2a Task 4; §169)", () => {
     expect(table(dir).shots[0].approval.src).toBe("clips/s1.webm");
     expect(table(dir).shots[1].approval.src).toBe("clips/s2.webm");
     expect((await renderEnd(s.url)).exitCode).toBe(0);
-    expect(spawns(dir)).toEqual([["s1", "s2"]]);
+    // 2026-11-30: one run per approved shot, coalesced while one is running
+    // — so one or two here, never more, and the last sees both approvals.
+    const runs = spawns(dir);
+    expect(runs.length).toBeGreaterThanOrEqual(1);
+    expect(runs.length).toBeLessThanOrEqual(2);
+    expect(runs.at(-1)).toEqual(["s1", "s2"]);
+    expect(job.syncs).toBe(runs.length);
     expect(job.lines.at(-1)).toBe("▸ updating the video");
   });
 

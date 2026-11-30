@@ -68,6 +68,11 @@ export interface StoryboardJobState {
    * shot still updated the video for the others (2026-11-21).
    */
   synced: boolean;
+  /**
+   * Sync runs spawned so far (2026-11-30): approve updates the video after
+   * each shot. Optional: a server from before the field sends none.
+   */
+  syncs?: number;
   /** A Plan again that ended ok: what the limits changed, and the usage line. */
   plan?: { changes: { index: number; kind: string; reason: string }[]; usage: string | null };
 }
@@ -529,4 +534,20 @@ export function storyboardButtonState(status: number, body: unknown): Storyboard
   }
   if (status === 200 && typeof b.storyboard === "object" && b.storyboard !== null) return { kind: "shown" };
   return { kind: "hidden" };
+}
+
+/**
+ * Whether the running job started a sync run since the watcher last looked
+ * (2026-11-30: approve updates the video after each shot), keyed by the job's
+ * start so a new job's first run is never mistaken for an old one's. Returns
+ * the key to remember. A job with no `syncs` (an older server) never fires
+ * here — its single end-of-job run is `jobStartedReplay`'s.
+ */
+export function newSyncRun(
+  seen: { startedAt: number; syncs: number } | null,
+  job: StoryboardJobState | null,
+): { seen: { startedAt: number; syncs: number } | null; started: boolean } {
+  if (job === null || job.syncs === undefined) return { seen, started: false };
+  const before = seen !== null && seen.startedAt === job.startedAt ? seen.syncs : 0;
+  return { seen: { startedAt: job.startedAt, syncs: job.syncs }, started: job.syncs > before };
 }

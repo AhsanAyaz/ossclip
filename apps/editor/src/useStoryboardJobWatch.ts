@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { jobStartedReplay, jobWatchStep, type StoryboardJobPair, type StoryboardJobState } from "./storyboardModel";
+import { jobStartedReplay, jobWatchStep, newSyncRun, type StoryboardJobPair, type StoryboardJobState } from "./storyboardModel";
 
 /**
  * Follows the server's storyboard job from App, not from the panel.
@@ -28,6 +28,9 @@ export function useStoryboardJobWatch(onSyncStarted: () => void): {
   const armedRef = useRef(false);
   const onSyncRef = useRef(onSyncStarted);
   onSyncRef.current = onSyncStarted;
+  // The last sync count seen per job (newSyncRun): approve updates the video
+  // after each shot, so the timeline is reloaded mid-job, not only at its end.
+  const syncSeenRef = useRef<{ startedAt: number; syncs: number } | null>(null);
 
   const look = useCallback(async (): Promise<void> => {
     const res = await fetch("/api/storyboard/job");
@@ -37,6 +40,11 @@ export function useStoryboardJobWatch(onSyncStarted: () => void): {
     armedRef.current = step.armed;
     setJob(pair.job);
     if (pair.job === null) setPolling(false);
+    const sync = newSyncRun(syncSeenRef.current, pair.job);
+    syncSeenRef.current = sync.seen;
+    // The render poll is guarded against stacking, so a mid-job hand-off and
+    // the end-of-job one below may both fire for the same run.
+    if (sync.started) onSyncRef.current();
     if (step.ended && jobStartedReplay(pair.last)) onSyncRef.current();
   }, []);
 
