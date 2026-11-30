@@ -2408,3 +2408,24 @@ describe("setGraphicsHidden (the global Graphics toggle, 2026-11-30)", () => {
     expect(s.doc.scenes).toEqual(fresh.doc.scenes);
   });
 });
+
+describe("resizeCut (take trim handles, 2026-11-30)", () => {
+  const withCut = () =>
+    editReducer(initialEditState(), { type: "cutChunk", startSec: 5, endSec: 6, src: { startSec: 10, endSec: 12 } });
+
+  it("moves a src-anchored cut's source range as one undo-able commit", () => {
+    const s0 = withCut();
+    const s = editReducer(s0, { type: "resizeCut", index: 0, src: { startSec: 9.5, endSec: 12 } });
+    expect(s.doc.cuts[0]!.src).toEqual({ startSec: 9.5, endSec: 12 });
+    expect(s.past.length).toBe(s0.past.length + 1);
+  });
+
+  it("refuses an unknown index, a legacy cut, an inverted range, and a no-op", () => {
+    const s0 = withCut();
+    expect(editReducer(s0, { type: "resizeCut", index: 3, src: { startSec: 1, endSec: 2 } })).toBe(s0);
+    expect(editReducer(s0, { type: "resizeCut", index: 0, src: { startSec: 12, endSec: 11 } })).toBe(s0);
+    expect(editReducer(s0, { type: "resizeCut", index: 0, src: { startSec: 10, endSec: 12 } })).toBe(s0);
+    const legacy = editReducer(initialEditState(), { type: "cutChunk", startSec: 5, endSec: 6 });
+    expect(editReducer(legacy, { type: "resizeCut", index: 0, src: { startSec: 1, endSec: 2 } })).toBe(legacy);
+  });
+});

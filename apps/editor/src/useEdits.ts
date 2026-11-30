@@ -234,6 +234,10 @@ export type EditAction =
    * looked it up — identity, not a window match (fix round 2, PLAN
    * 2026-08-04 Task 4c re-review; see the reducer case's own comment). */
   | { type: "restoreChunk"; index: number }
+  /** A take's trim handle (takeTrim.ts): move an existing user cut's SOURCE
+   * range — grow it (the take got shorter) or shrink it (longer). `index`
+   * is identity, the restoreChunk rule. */
+  | { type: "resizeCut"; index: number; src: { startSec: number; endSec: number } }
   | { type: "patchGraphicRect"; sceneId: string; rect: GraphicRect; coalesce?: string }
   | { type: "clearGraphicRect"; sceneId: string }
   | { type: "patchComponent"; sceneId: string; component: SceneComponentId }
@@ -1270,6 +1274,17 @@ export function editReducer(state: EditState, action: EditAction): EditState {
       const cuts = state.doc.cuts.filter((_, i) => i !== action.index);
       return commit({ ...state.doc, cuts });
     }
+    case "resizeCut": {
+      // Index identity (restoreChunk's rule); only a src-anchored entry has
+      // a source range to move, and an inverted or unchanged one is refused
+      // rather than stored (no-op guard: no phantom undo step).
+      const cut = state.doc.cuts[action.index];
+      if (cut === undefined || cut.src === undefined) return state;
+      if (!(action.src.endSec > action.src.startSec)) return state;
+      if (cut.src.startSec === action.src.startSec && cut.src.endSec === action.src.endSec) return state;
+      const cuts = state.doc.cuts.map((c, i) => (i === action.index ? { ...c, src: { ...action.src } } : c));
+      return commit({ ...state.doc, cuts });
+    }
     case "patchComponent": {
       const scene = withScene(state.doc, action.sceneId);
       return commit({
@@ -2217,6 +2232,8 @@ export function useEdits() {
     cutChunk: (startSec: number, endSec: number, src?: { startSec: number; endSec: number }) =>
       dispatch({ type: "cutChunk", startSec, endSec, src }),
     restoreChunk: (index: number) => dispatch({ type: "restoreChunk", index }),
+    resizeCut: (index: number, src: { startSec: number; endSec: number }) =>
+      dispatch({ type: "resizeCut", index, src }),
     patchGraphicRect: (sceneId: string, rect: GraphicRect, coalesce?: string) =>
       dispatch({ type: "patchGraphicRect", sceneId, rect, coalesce }),
     clearGraphicRect: (sceneId: string) => dispatch({ type: "clearGraphicRect", sceneId }),

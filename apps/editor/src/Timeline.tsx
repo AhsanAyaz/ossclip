@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import type { PlayerRef } from "@remotion/player";
 import type { KeptSpan, Layout, SceneCue, Segment, TimeMap } from "@ossclip/core/browser";
 import { chipMenuLabels, removalSeams, type RemovalSeam } from "./cleanup";
+import { planTakeTrim, type TakeTrimResult } from "./takeTrim";
 import { ContextMenu } from "./ContextMenu";
 import {
   applySnap,
@@ -521,6 +522,47 @@ export const Timeline: React.FC<TimelineProps> = ({
   const lookPiece =
     lookMode && selection?.pieceExtent !== undefined ? selectedPiece(cues, selection, cueClock) : undefined;
   const dragRef = useRef<DragState | null>(null);
+  // A take's trim-handle gesture (takeTrim.ts). Its own ref and preview, not
+  // dragRef/dragPreview: a take's edges edit the CUT beside it, never a
+  // scene's timing, and carved pieces share an id, so the preview is keyed
+  // by id AND piece start.
+  const takeTrimRef = useRef<{
+    sceneId: string;
+    pieceStart: number;
+    edge: "start" | "end";
+    startContentX: number;
+    take: { startSec: number; endSec: number };
+    takeSrcStart: number;
+    result: TakeTrimResult | null;
+  } | null>(null);
+  const [takeTrimPreview, setTakeTrimPreview] = useState<{
+    sceneId: string;
+    pieceStart: number;
+    startSec: number;
+    endSec: number;
+  } | null>(null);
+  const beginTakeTrim = useCallback(
+    (cue: SceneCue, edge: "start" | "end") => (e: React.MouseEvent) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const track = trackRef.current;
+      if (!track || !pinSourceSec) return;
+      // Linear inside a take (a take never straddles a cut, fill.ts): one
+      // mapped instant just inside the start fixes the whole take.
+      const takeSrcStart = pinSourceSec(cue.startSec + 1e-3) - 1e-3;
+      takeTrimRef.current = {
+        sceneId: cue.id,
+        pieceStart: cue.startSec,
+        edge,
+        startContentX: e.clientX - track.getBoundingClientRect().left,
+        take: { startSec: cue.startSec, endSec: cue.endSec },
+        takeSrcStart,
+        result: null,
+      };
+      setTakeTrimPreview({ sceneId: cue.id, pieceStart: cue.startSec, startSec: cue.startSec, endSec: cue.endSec });
+    },
+    [pinSourceSec],
+  );
   const scrubbingRef = useRef(false);
   const blockPressRef = useRef<BlockPress | null>(null);
   const [frame, setFrame] = useState(0);
@@ -908,6 +950,28 @@ export const Timeline: React.FC<TimelineProps> = ({
         }
         return;
       }
+      const trim = takeTrimRef.current;
+      if (trim) {
+        const tr = trackRef.current?.getBoundingClientRect();
+        if (!tr || durationSec <= 0 || tr.width <= 0) return;
+        const delta = ((e.clientX - tr.left - trim.startContentX) / tr.width) * durationSec;
+        const edgeSec = trim.edge === "end" ? trim.take.endSec : trim.take.startSec;
+        const result = planTakeTrim({
+          edge: trim.edge,
+          take: trim.take,
+          takeSrcStart: trim.takeSrcStart,
+          wantSec: edgeSec + delta,
+          cuts: edits.doc.cuts,
+        });
+        trim.result = result;
+        setTakeTrimPreview({
+          sceneId: trim.sceneId,
+          pieceStart: trim.pieceStart,
+          startSec: result.startSec,
+          endSec: result.endSec,
+        });
+        return;
+      }
       const drag = dragRef.current;
       if (!drag || durationSec <= 0) return;
       const track = trackRef.current;
@@ -1023,6 +1087,18 @@ export const Timeline: React.FC<TimelineProps> = ({
         // yanking the playhead away from wherever the user had parked it
         // (field report 2026-08-07). Seeking lives on the intentional
         // surfaces only: the ruler and the bare track background.
+        return;
+      }
+      const trim = takeTrimRef.current;
+      if (trim) {
+        takeTrimRef.current = null;
+        setTakeTrimPreview(null);
+        const plan = trim.result?.plan ?? null;
+        // One edit per gesture, through the doors that already exist: a new
+        // source-anchored cut, a resized one, or the whole cut restored.
+        if (plan?.kind === "add") edits.cutChunk(plan.startSec, plan.endSec, plan.src);
+        else if (plan?.kind === "resize") edits.resizeCut(plan.index, plan.src);
+        else if (plan?.kind === "remove") edits.restoreChunk(plan.index);
         return;
       }
       const drag = dragRef.current;
@@ -1609,9 +1685,13 @@ export const Timeline: React.FC<TimelineProps> = ({
             <div data-testid="timeline-footage" style={footageStrip} />
             {cues.map((cue) => {
               const isPlain = cue.kind === "plain";
-              const isDragging = dragPreview?.sceneId === cue.id;
-              const startSec = isDragging ? dragPreview.startSec : cue.startSec;
-              const endSec = isDragging ? dragPreview.endSec : cue.endSec;
+              const isTrimming =
+                takeTrimPreview !== null &&
+                takeTrimPreview.sceneId === cue.id &&
+                Math.abs(takeTrimPreview.pieceStart - cue.startSec) < 1e-6;
+              const isDragging = isTrimming || dragPreview?.sceneId === cue.id;
+              const startSec = isTrimming ? takeTrimPreview.startSec : isDragging ? dragPreview!.startSec : cue.startSec;
+              const endSec = isTrimming ? takeTrimPreview.endSec : isDragging ? dragPreview!.endSec : cue.endSec;
               const left = durationSec > 0 ? (startSec / durationSec) * 100 : 0;
               const width = durationSec > 0 ? Math.max(0, ((endSec - startSec) / durationSec) * 100) : 0;
               // Look mode resolves the selected PIECE (R6-4), so the tail's
@@ -1821,6 +1901,33 @@ export const Timeline: React.FC<TimelineProps> = ({
                         <div
                           className={isSelected ? "ossclip-edge is-selected" : "ossclip-edge"}
                           onMouseDown={beginEdgeDrag(cue, "end")}
+                          style={{ ...edgeHandle, right: 0, cursor: "ew-resize" }}
+                        >
+                          <span className="ossclip-grip" style={{ ...grip, right: 2 }} />
+                        </div>
+                      </>
+                    ) : pinSourceSec ? (
+                      <>
+                        {/* Take trim handles (2026-11-30, takeTrim.ts): a
+                            take's edges edit the CUT beside it — inward cuts
+                            more, outward brings back one of the user's cuts.
+                            Same grip as a graphic's, so the gesture reads the
+                            same; only where a source mapper exists, since
+                            every write is source-anchored. */}
+                        <div
+                          data-testid={`take-trim-start-${cue.id}`}
+                          className={isSelected ? "ossclip-edge is-selected" : "ossclip-edge"}
+                          onMouseDown={beginTakeTrim(cue, "start")}
+                          title="Drag to trim this take — inward cuts, outward brings back a cut you made"
+                          style={{ ...edgeHandle, left: 0, cursor: "ew-resize" }}
+                        >
+                          <span className="ossclip-grip" style={{ ...grip, left: 2 }} />
+                        </div>
+                        <div
+                          data-testid={`take-trim-end-${cue.id}`}
+                          className={isSelected ? "ossclip-edge is-selected" : "ossclip-edge"}
+                          onMouseDown={beginTakeTrim(cue, "end")}
+                          title="Drag to trim this take — inward cuts, outward brings back a cut you made"
                           style={{ ...edgeHandle, right: 0, cursor: "ew-resize" }}
                         >
                           <span className="ossclip-grip" style={{ ...grip, right: 2 }} />
