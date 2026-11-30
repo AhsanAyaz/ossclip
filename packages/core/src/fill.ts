@@ -31,6 +31,18 @@ import type { SceneCue } from "./scene-schema";
  * them identically. */
 export const MIN_PLAIN_SEC = 0.6;
 
+/**
+ * The floor for a WHOLE take — a piece that runs from one cut seam to the
+ * next (or to the end), with no graphic edge involved. That is real footage,
+ * not an assembler gap, and dropping it left a window that played but that
+ * no block owned, so it could not be selected, split or deleted (AMA reel,
+ * 2026-11-30: a 0.50 s "So…" between two cleanup cuts, 20.20–20.70 s). Same
+ * value as overrides.ts's SPLIT_MIN_PIECE_SEC (0.3): the thinnest block the
+ * editor will make by hand. Not imported, to keep fill.ts free of the
+ * overrides module graph.
+ */
+export const MIN_TAKE_SEC = 0.3;
+
 export interface FillPlainOptions {
   outputDurationSec: number;
   /** Output-time starts of each kept span (`spans[].outIn`) — the cuts. */
@@ -80,7 +92,14 @@ export function fillPlainCues(
     for (let i = 0; i < bounds.length - 1; i++) {
       const start = bounds[i]!;
       const end = bounds[i + 1]!;
-      if (end - start < MIN_PLAIN_SEC) continue;
+      // A bound is a seam when it is a cut INSIDE this gap or the timeline's
+      // own edge — never the gap's edge, which is a graphic's (a revived
+      // stretch between two graphics is minted by kept-takes.ts with its
+      // neighbours' layout, and must stay that way).
+      const isSeam = (t: number): boolean =>
+        t === 0 || Math.abs(t - duration) < 1e-9 || inner.includes(t);
+      const wholeTake = isSeam(start) && isSeam(end);
+      if (end - start < (wholeTake ? MIN_TAKE_SEC : MIN_PLAIN_SEC)) continue;
       // The clip this piece belongs to: the last cut at or before its start.
       let clip = 0;
       for (let c = 0; c < starts.length; c++) {

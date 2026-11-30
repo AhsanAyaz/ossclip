@@ -49,6 +49,33 @@ export function keptTakeId(srcIn: number): string {
  * block instead of surviving as a sliver cue. */
 const REMAINDER_EPS = 0.05;
 
+/**
+ * The output window of whatever part of a kept range is still on `map`'s
+ * clock. Normally both edges map directly. But a user cut can overlap a kept
+ * range (AMA reel, 2026-11-30: a blooper cut at src 24.06–25.07 ate the front
+ * of a revived pause at 24.95–25.62): `toOutput(srcIn)` is then null, and the
+ * old all-or-nothing check reported "not in this cut" while the surviving
+ * 0.55 s still PLAYED — a window no cue owned, so it could not be selected,
+ * trimmed or deleted. Clip the range to the map's kept spans instead and
+ * carve the part that survives.
+ */
+function survivingOutputWindow(
+  range: KeptRange,
+  map: TimeMap,
+): { outIn: number | null; outOut: number | null } {
+  const outIn = map.toOutput(range.srcIn);
+  const outOut = map.toOutput(range.srcOut);
+  if (outIn !== null && outOut !== null) return { outIn, outOut };
+  const overlapping = map.spans.filter((s) => s.srcOut > range.srcIn && s.srcIn < range.srcOut);
+  if (overlapping.length === 0) return { outIn: null, outOut: null };
+  const first = overlapping[0]!;
+  const last = overlapping[overlapping.length - 1]!;
+  return {
+    outIn: first.outIn + (Math.max(range.srcIn, first.srcIn) - first.srcIn),
+    outOut: last.outIn + (Math.min(range.srcOut, last.srcOut) - last.srcIn),
+  };
+}
+
 export interface CarveResult {
   cues: SceneCue[];
   reports: string[];
@@ -85,8 +112,7 @@ export function carveKeptTakes(
       reports.push(`${label} is shorter than ${SPLIT_MIN_PIECE_SEC}s — shown in the lane only`);
       continue;
     }
-    const outIn = map.toOutput(range.srcIn);
-    const outOut = map.toOutput(range.srcOut);
+    const { outIn, outOut } = survivingOutputWindow(range, map);
     if (outIn === null || outOut === null || outOut <= outIn) {
       // Not on this clock at all — the range's material is (still) removed
       // here; nothing to carve, and clamping would mint a lie of a block.

@@ -167,3 +167,34 @@ describe("carveKeptTakes — the head-hole case (live drive 2026-08-26)", () => 
     expect(cues[0]!.kept).toBeUndefined();
   });
 });
+
+describe("carveKeptTakes: a user cut overlapping a kept range (AMA reel, 2026-11-30)", () => {
+  // Source 0..10 kept except a user cut at 4..5.5 that eats the FRONT of the
+  // kept range 5..7: 5.5..7 still plays (output 4..5.5) and must get a block.
+  const cutMap = new TimeMap([
+    { srcIn: 0, srcOut: 4, kind: "keep" },
+    { srcIn: 4, srcOut: 5.5, kind: "remove", reason: "user" } as Segment,
+    { srcIn: 5.5, srcOut: 10, kind: "keep" },
+  ]);
+
+  it("carves the surviving tail instead of leaving an unowned window", () => {
+    const { cues, reports } = carveKeptTakes([take("take-1", 0, 8.5)], [{ srcIn: 5, srcOut: 7 }], cutMap);
+    expect(reports).toEqual([]);
+    expect(cues.map((c) => [c.id, c.startSec, c.endSec])).toEqual([
+      ["take-1", 0, 4],
+      ["take-kept-5000", 4, 5.5],
+      ["take-1", 5.5, 8.5],
+    ]);
+  });
+
+  it("still reports a kept range the cut removed entirely", () => {
+    const gone = new TimeMap([
+      { srcIn: 0, srcOut: 4, kind: "keep" },
+      { srcIn: 4, srcOut: 8, kind: "remove", reason: "user" } as Segment,
+      { srcIn: 8, srcOut: 10, kind: "keep" },
+    ]);
+    const { cues, reports } = carveKeptTakes([take("take-1", 0, 6)], [{ srcIn: 5, srcOut: 7 }], gone);
+    expect(cues.map((c) => c.id)).toEqual(["take-1"]);
+    expect(reports[0]).toMatch(/not in this cut/);
+  });
+});

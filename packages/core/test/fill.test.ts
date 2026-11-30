@@ -91,3 +91,29 @@ describe("fillPlainCues", () => {
     expect(fillPlainCues(cues, { outputDurationSec: 0 })).toEqual(cues);
   });
 });
+
+describe("fillPlainCues: a whole take under MIN_PLAIN_SEC (AMA reel, 2026-11-30)", () => {
+  it("keeps a 0.5 s take that runs cut seam to cut seam", () => {
+    const out = fillPlainCues([], { outputDurationSec: 30, clipStarts: [0, 12.47, 20.2, 20.7] });
+    expect(out.map((c) => [c.id, c.startSec, c.endSec])).toEqual([
+      ["take-0", 0, 12.47],
+      ["take-1", 12.47, 20.2],
+      ["take-2", 20.2, 20.7],
+      ["take-3", 20.7, 30],
+    ]);
+  });
+
+  it("still drops a sub-0.6 s sliver beside a graphic", () => {
+    const graphic = { id: "g", kind: "graphic", layout: "full-bleed", startSec: 0, endSec: 10.5 } as never;
+    const out = fillPlainCues([graphic], { outputDurationSec: 20, clipStarts: [0, 11] });
+    expect(out.map((c) => c.id)).toEqual(["g", "take-1"]);
+  });
+
+  it("still drops a take under MIN_TAKE_SEC", () => {
+    const out = fillPlainCues([], { outputDurationSec: 10, clipStarts: [0, 5, 5.2] });
+    expect(out.map((c) => [c.id, c.startSec, c.endSec])).toEqual([
+      ["take-0", 0, 5],
+      ["take-2", 5.2, 10],
+    ]);
+  });
+});
