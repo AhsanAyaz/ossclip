@@ -1553,7 +1553,14 @@ export async function startEditServer(
       // derive a DIFFERENT workdir, silently abandoning the overrides
       // saved here — produce compares against this and prints a loud ⚠
       // into the log tail (replayWorkdirWarning, produce.ts).
-      env: { ...process.env, OSSCLIP_REPLAY_WORKDIR: dir },
+      //
+      // INIT_CWD pinned to the recorded cwd (2026-11-30): produce resolves
+      // its input against `INIT_CWD ?? cwd`, and an editor started through a
+      // package manager (`pnpm ossclip edit` from a checkout) carries the
+      // CHECKOUT's INIT_CWD — so the replay's `produce .` looked for clips in
+      // the source tree ("no video files found directly inside …/ossclip")
+      // and every storyboard sync run and Render failed.
+      env: { ...process.env, INIT_CWD: cmd.cwd, OSSCLIP_REPLAY_WORKDIR: dir },
     });
     renderChild = child;
     child.stdout?.on("data", pushLines);
