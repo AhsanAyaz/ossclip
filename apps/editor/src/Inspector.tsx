@@ -2572,6 +2572,38 @@ export const Inspector: React.FC<InspectorProps> = ({
           </div>
         ) : null}
       </div>
+      <div style={section}>
+        <span style={label}>Graphics</span>
+        {/* The Captions switch's twin (doc-global `graphicsHidden`,
+            2026-11-30): every graphic and image overlay out of the preview
+            AND the render, to see the talking head behind them. Nothing is
+            deleted — the composition skips them (ProductionComposition), so
+            ticking it again brings every graphic back as it was. */}
+        <label
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            fontSize: 13,
+            color: "#EDEDF2",
+            cursor: "pointer",
+          }}
+        >
+          <input
+            type="checkbox"
+            data-testid="graphics-visible-toggle"
+            checked={edits.doc.graphicsHidden !== true}
+            onChange={(e) => edits.setGraphicsHidden(!e.target.checked)}
+          />
+          Show graphics
+        </label>
+        {edits.doc.graphicsHidden === true ? (
+          <div data-testid="graphics-hidden-note" style={{ fontSize: 12, color: "#9A9AA3" }}>
+            Hidden in the preview and the render — storyboard shots, cards and image overlays. Your
+            graphics and their edits are kept; tick the box to bring them back.
+          </div>
+        ) : null}
+      </div>
       {(() => {
         // Color grade — doc-global like the Captions switch above (one look
         // for the whole video, `OverrideDocSchema.colorGrade`), so it lives

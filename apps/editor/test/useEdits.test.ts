@@ -2380,3 +2380,31 @@ describe("addScene / removeAddedScene (editor-added-graphics §6)", () => {
     act(() => root.unmount());
   });
 });
+
+describe("setGraphicsHidden (the global Graphics toggle, 2026-11-30)", () => {
+  it("hide writes graphicsHidden: true as one undo-able commit", () => {
+    const s = editReducer(initialEditState(), { type: "setGraphicsHidden", hidden: true });
+    expect(s.doc.graphicsHidden).toBe(true);
+    expect(s.dirty).toBe(true);
+    expect(s.past).toHaveLength(1);
+  });
+
+  it("show DELETES the key rather than writing false", () => {
+    let s = editReducer(initialEditState(), { type: "setGraphicsHidden", hidden: true });
+    s = editReducer(s, { type: "setGraphicsHidden", hidden: false });
+    expect("graphicsHidden" in s.doc).toBe(false);
+  });
+
+  it("no-op guard both ways", () => {
+    const fresh = initialEditState();
+    expect(editReducer(fresh, { type: "setGraphicsHidden", hidden: false })).toBe(fresh);
+    const hidden = editReducer(fresh, { type: "setGraphicsHidden", hidden: true });
+    expect(editReducer(hidden, { type: "setGraphicsHidden", hidden: true })).toBe(hidden);
+  });
+
+  it("leaves the scenes untouched — hiding is not deleting", () => {
+    const fresh = initialEditState();
+    const s = editReducer(fresh, { type: "setGraphicsHidden", hidden: true });
+    expect(s.doc.scenes).toEqual(fresh.doc.scenes);
+  });
+});

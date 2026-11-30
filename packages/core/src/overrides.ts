@@ -763,6 +763,15 @@ export const OverrideDocSchema = z.object({
    * hide, neither can force captions back on over the other.
    */
   captionsHidden: z.boolean().optional(),
+  /**
+   * Global graphics OFF switch (2026-11-30): leaves out every graphic cue and
+   * image overlay in the preview AND the render, so the author can see the
+   * talking head behind them. The `captionsHidden` rule: optional with no
+   * default, absent means visible, and the editor DELETES the key rather than
+   * writing false. Applied in ProductionComposition (renderer), never by
+   * deleting scenes — switching it back on restores every graphic as it was.
+   */
+  graphicsHidden: z.boolean().optional(),
   scenes: z.record(z.string(), SceneOverrideSchema).default({}),
   /** Retyped caption words, keyed by the word's source time (§137). */
   captions: z.record(z.string(), CaptionEditSchema).default({}),

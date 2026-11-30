@@ -202,6 +202,9 @@ export type EditAction =
    * the hideScene/restoreScene semantics (write `true` / DELETE the key,
    * no-op guard) either way. */
   | { type: "setCaptionsHidden"; hidden: boolean }
+  /** The global Graphics switch (doc-global `graphicsHidden`), the Captions
+   * switch's shape exactly. */
+  | { type: "setGraphicsHidden"; hidden: boolean }
   /** The doc-global Caption Theme select (`OverrideDocSchema.captionTheme`).
    * `undefined` DELETES the key so returning to the project's base theme leaves
    * no dead override in `overrides.json`, while any `CaptionThemeId` (including
@@ -1130,6 +1133,13 @@ export function editReducer(state: EditState, action: EditAction): EditState {
       // override with nothing to say, and would survive as dead weight in
       // every overrides.json saved after one toggle round-trip.
       const { captionsHidden: _dropped, ...rest } = state.doc;
+      return commit(rest);
+    }
+    case "setGraphicsHidden": {
+      // setCaptionsHidden's rules: no-op guard both ways, DELETE on show.
+      if (action.hidden === (state.doc.graphicsHidden === true)) return state;
+      if (action.hidden) return commit({ ...state.doc, graphicsHidden: true });
+      const { graphicsHidden: _dropped, ...rest } = state.doc;
       return commit(rest);
     }
     case "setCaptionTheme": {
@@ -2192,6 +2202,7 @@ export function useEdits() {
     addSplit: (split: { at?: number; src?: number; targetId?: string }) =>
       dispatch({ type: "addSplit", at: split.at, src: split.src, targetId: split.targetId }),
     setCaptionsHidden: (hidden: boolean) => dispatch({ type: "setCaptionsHidden", hidden }),
+    setGraphicsHidden: (hidden: boolean) => dispatch({ type: "setGraphicsHidden", hidden }),
     setCaptionTheme: (value: CaptionThemeId | undefined) =>
       dispatch({ type: "setCaptionTheme", value }),
     setColorGrade: (value: OverrideDoc["colorGrade"], coalesce?: string) =>

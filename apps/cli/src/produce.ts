@@ -7520,6 +7520,7 @@ ${formatCueReport(scriptOutcomes)} (FINDINGS §158)
     // captions that a command.json pinned with --no-captions will never
     // actually render.
     ...(captionsHidden ? { captionsHidden: true } : {}),
+    ...(overrideDoc.graphicsHidden === true ? { graphicsHidden: true } : {}),
     ...(opts.captions === false ? { captionsHiddenByFlag: true } : {}),
     // `--sfx`, written only when there is something to play (the watermark's
     // absent-means-off contract): a run without sound effects keeps a

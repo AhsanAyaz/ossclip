@@ -1641,6 +1641,9 @@ export const App: React.FC = () => {
       // for the flag (see RawRenderProps).
       captionsHidden:
         renderProps.captionsHiddenByFlag === true || edits.doc.captionsHidden === true,
+      // The CURRENT doc only (no flag layer): the switch flips the preview
+      // the moment it is clicked, and the next Render bakes the same value.
+      graphicsHidden: edits.doc.graphicsHidden === true,
       // Recomposed like captionsHidden above, never inherited from the
       // spread: the baked spec is the LAST render's grade, and the doc's
       // three-way key (absent/false/object) has its own say now —

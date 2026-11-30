@@ -15,6 +15,7 @@ import {
   type Theme,
   type ZoomSegment,
 } from "@ossclip/core/browser";
+import { graphicsOff, visibleSceneCues } from "./graphics-visibility";
 
 /**
  * Plain-JSON props, fully precomputed by the pipeline. The composition stays
@@ -106,6 +107,18 @@ export interface ProductionCompProps {
    * missing track.
    */
   captionsHidden?: boolean;
+  /**
+   * Global graphics OFF switch (the editor's doc-global `graphicsHidden`,
+   * 2026-11-30): every graphic cue — storyboard shots, cards, anything that
+   * is not a plain take — and every image overlay is left out, so the author
+   * can see and render the talking head as it is behind them. Captions are
+   * their own switch. Applied here, at the composition's entry, so the
+   * editor preview and the render share one implementation and every
+   * consumer below (stage, scene layer, overlay placement, caption room)
+   * sees the same graphics-free production. Optional and absent-means-
+   * VISIBLE; strict `=== true`, the `captionsHidden` posture.
+   */
+  graphicsHidden?: boolean;
   /**
    * `--no-zoom` (2026-08-13): kills the SECOND motion driver — EdlVideo's
    * cut punch-in — which an emptied `zoomPlan` can't reach. Optional and
@@ -201,7 +214,7 @@ export const ProductionComposition: React.FC<ProductionCompProps> = ({
   videoFileName,
   spans,
   captionLines,
-  sceneCues,
+  sceneCues: allSceneCues,
   theme,
   settings,
   face,
@@ -216,14 +229,24 @@ export const ProductionComposition: React.FC<ProductionCompProps> = ({
   sourceFit,
   watermark,
   captionsHidden,
+  graphicsHidden,
   staticCamera,
   punch,
   coverInVideo,
   sfxCues,
   colorGrade,
-  overlayCues,
+  overlayCues: allOverlayCues,
   captionTheme,
 }) => {
+  // graphicsHidden (doc above): plain takes only, no overlays. Memoised:
+  // overlayGeometry below is memoised on this identity, and a fresh filter
+  // per frame would re-run it every frame (final review M3).
+  const hideGraphics = graphicsOff(graphicsHidden);
+  const sceneCues = React.useMemo(
+    () => visibleSceneCues(allSceneCues, hideGraphics) as SceneCue[],
+    [hideGraphics, allSceneCues],
+  );
+  const overlayCues = hideGraphics ? undefined : allOverlayCues;
   // The overlay's caption/graphic lookups, MEMOISED (final review M3) and
   // ahead of the early return to keep the hook order: OverlayLook memoises
   // each box on these function identities, and rebuilding them every render
