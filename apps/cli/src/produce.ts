@@ -237,6 +237,7 @@ import {
   // doc-comment has the reason.
   resolveSfxBundledPack,
   generateSfxPlan,
+  storyboardSfxSheet,
   generateLogoFlags,
   validateLogoFlags,
   logoFlagsCacheKey,
@@ -4016,6 +4017,9 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
    * card (plan Task 4); every `BeatSheet` is one.
    */
   let fullSheet: ScriptBeatSheet | undefined;
+  // A storyboard run's stand-in for `fullSheet`, for --sfx only
+  // (storyboardSfxSheet): a storyboard writes no beat sheet.
+  let storyboardSheet: ScriptBeatSheet | null = null;
   /** The graphics accounting line for report.txt (§118b), and the beat-sheet
    * issues that explain it. Cached alongside the beat sheet so a cached
    * re-run's report keeps the accounting instead of erasing it (§78). */
@@ -4338,6 +4342,7 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
       // empty, as before: no scenes, no record.
       scenes = approvedClipScenes(result.storyboard);
       storyboardRunRecord = productionStoryboardOf(result.storyboard);
+      storyboardSheet = storyboardSfxSheet(result.storyboard.shots, result.storyboard.intent ?? opts.intent);
     } else if (scriptRun) {
       // ---- Script mode (explainer spec §1.2–1.3, §158) -------------------
       // Its own branch FIRST, and its own cache file, so the beat-sheet cache
@@ -4657,7 +4662,12 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
           promptVersion: SFX_PROMPT_VERSION,
           // The beat key, not its parts: the graphics plan is IN this prompt,
           // so a different sheet is a different question (see `sfxCacheKey`).
-          beatKey: scriptPlanKey ?? hitKey,
+          // A storyboard's sheet is keyed by its own content: approving,
+          // dropping or rewording a shot re-places the sounds.
+          beatKey:
+            fullSheet === undefined && storyboardSheet !== null
+              ? `storyboard:${createHash("sha1").update(JSON.stringify(storyboardSheet)).digest("hex")}`
+              : (scriptPlanKey ?? hitKey),
           level: sfxLevel,
           libraryHash: sfxLibraryHash(library.sounds),
           words: beatKeyParts.words,
@@ -4677,7 +4687,8 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
             console.log(`▸ sfx cached (${sfxPlan.placements.length} placement(s), level ${sfxLevel})`);
           }
         }
-        if (!sfxPlan && fullSheet === undefined) {
+        const sfxSheet = fullSheet ?? storyboardSheet ?? undefined;
+        if (!sfxPlan && sfxSheet === undefined) {
           // The one case the cache cannot cover: a workdir planned before
           // `--sfx` existed (or by a pre-2026-08-29 build) has scenes but no
           // moments, so there is no graphics plan to place against. Say what
@@ -4691,7 +4702,7 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
           const result = await phases.time("llm", () =>
             // The automatic cut's map — the one the plan (and its cache
             // key, via `beatKey`) was made against.
-            generateSfxPlan(provider!, transcript, fullSheet!, library.sounds, sfxLevel, map),
+            generateSfxPlan(provider!, transcript, sfxSheet!, library.sounds, sfxLevel, map),
           );
           sfxPlan = { level: sfxLevel, placements: result.plan.placements };
           sfxPlanned = result.planned;

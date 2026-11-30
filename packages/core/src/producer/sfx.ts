@@ -515,3 +515,35 @@ export async function generateSfxPlan(
     planned: raw.placements.length,
   };
 }
+
+/**
+ * A sound-effects sheet from a storyboard (2026-11-30). `--sfx` on a
+ * storyboard run placed nothing: the planner reads a beat sheet, and only
+ * the graphics planner writes one ("cached plan has no beat sheet"). A kept
+ * shot carries what a moment does — a word range and what appears there —
+ * so each becomes a moment.
+ *
+ * Every moment is `sceneKind: "none"`: a storyboard mints `shot-*` scenes,
+ * never the `scene-N` ids `sfxSceneIds` would offer, so a scene link could
+ * only name nothing. The sound anchors to the shot's words instead, and the
+ * purpose line tells the model a drawn animation enters there. Null when no
+ * shot is kept — nothing to place against, the same as no sheet.
+ */
+export function storyboardSfxSheet(
+  shots: ReadonlyArray<{ startWord: number; endWord: number; idea: string; kept: boolean }>,
+  intent?: string,
+): SfxSheet | null {
+  const kept = shots.filter((s) => s.kept).sort((a, b) => a.startWord - b.startWord);
+  if (kept.length === 0) return null;
+  const cap = (s: string, n: number): string => (s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`);
+  return {
+    hook: cap(intent ?? "storyboard", 120),
+    moments: kept.map((s) => ({
+      startWord: s.startWord,
+      endWord: s.endWord,
+      purpose: cap(`drawn animation enters: ${s.idea}`, 100),
+      onScreenCopy: cap(s.idea, 60),
+      sceneKind: "none" as const,
+    })),
+  };
+}
