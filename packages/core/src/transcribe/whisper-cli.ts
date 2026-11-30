@@ -192,6 +192,16 @@ export interface WhisperOptions {
    * Left unset, the spawned args stay byte-identical to every prior run.
    */
   translate?: boolean;
+  /**
+   * Keep whisper's text context across 30 s windows — i.e. DROP the `-mc 0`
+   * below. For the post-cut caption retime pass only (caption-retime.ts): on
+   * the AMA reel's cut audio `-mc 0` put 11 word midpoints in silence against
+   * 4 with context. The repetition loop `-mc 0` prevents cannot hurt that
+   * pass — it takes only TIMES, and only for words that match the
+   * transcript's text, so a hallucinated repeat matches nothing. Left unset,
+   * the spawned args stay byte-identical.
+   */
+  keepContext?: boolean;
 }
 
 /**
@@ -214,7 +224,7 @@ export function whisperArgs(opts: WhisperOptions, wavPath: string): string[] {
     // Cached transcript.json files decoded without it are knowingly still
     // reused (transcriptCacheReusable's no-spurious-retranscribe rule);
     // delete a workdir's transcript.json to re-decode with it.
-    "-mc", "0",
+    ...(opts.keepContext === true ? [] : ["-mc", "0"]),
     "--no-prints",
   ];
   if (opts.language !== undefined) args.push("-l", opts.language);

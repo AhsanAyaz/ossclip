@@ -193,6 +193,13 @@ export interface CaptionOptions {
   maxChoreographedWords?: number;
   /** Safety duration ceiling per choreographed phrase in seconds (defaults to 2.2s portrait, 3.2s landscape). */
   maxChoreographedDuration?: number;
+  /**
+   * Source-clock DISPLAY times per `transcript.words` index, from the
+   * post-cut retime pass (caption-retime.ts). They change only when a word
+   * shows; `srcStart` — the §137 key every caption override is filed under —
+   * stays the transcript's stamp. A word absent here keeps its stamp.
+   */
+  displayTimes?: ReadonlyMap<number, { start: number; end: number }>;
 }
 
 /**
@@ -342,8 +349,9 @@ export function buildCaptionLines(
   const maxChoreoDur = opts.maxChoreographedDuration ?? (maxWords >= 6 ? 3.2 : 2.2);
 
   const mapped: CaptionWord[] = [];
-  for (const w of transcript.words) {
-    const m = map.mapWord(w as Word);
+  for (const [i, w] of transcript.words.entries()) {
+    const shown = opts.displayTimes?.get(i);
+    const m = map.mapWord(shown !== undefined ? { ...(w as Word), ...shown } : (w as Word));
     // `w.start` is source time, `m.start` output — both are needed, and only
     // the source one is stable across a re-cut (§137). The display start is
     // clamped toward the end stamp (MAX_CAPTION_WORD_LEAD_SEC above); the

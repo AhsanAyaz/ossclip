@@ -100,3 +100,4 @@ export * from "./added-scenes";
 // editor page's, so it is exported here only.
 export * from "./storyboard/plan";
 export { run } from "./exec";
+export * from "./caption-retime";

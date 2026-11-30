@@ -315,6 +315,7 @@ import {
   sceneKeyRoot,
 } from "@ossclip/core";
 import { recordRecentProject } from "./edit";
+import { retimeCaptions } from "./caption-retime-run";
 import { clipImportLine, importClip } from "./clip-import";
 import {
   SCRIPT_REPORT_BASENAME,
@@ -1055,6 +1056,12 @@ export interface ProduceOptions {
    * a free-tier limitation; this is voluntary attribution.
    */
   watermark?: boolean;
+  /**
+   * `--no-caption-retime` sets false: skip the post-cut caption retime pass
+   * (caption-retime-run.ts) and time captions from the transcript's stamps,
+   * as every run before the pass did. Default on.
+   */
+  captionRetime?: boolean;
   /**
    * `--cover-in-video` / `--no-cover-in-video` tri-state, the watermark's
    * contract verbatim: true/false when TYPED, undefined when not — undefined
@@ -6025,7 +6032,45 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
   // The caption lines are built BEFORE the overlays (final review I3): an
   // overlay with no room beside them is dropped with its pop, and that ⚠
   // has to reach report.txt, which is written below.
+  // Post-cut caption retime (caption-retime.ts): display times from one
+  // decode of the CUT audio, on the source clock. Local whisper only — the
+  // remote backend has no second decode budget to spend, and a box with no
+  // binary or model (the test suite) skips it, leaving captions exactly as
+  // before. Never fails the run (retimeCaptions degrades to null).
+  let captionDisplayTimes: Map<number, { start: number; end: number }> | null = null;
+  {
+    const retimeModelPath = whisperModelPath(requestedKey.model, cfg.modelDir);
+    if (
+      opts.captionRetime !== false &&
+      // An injected transcript brought its own timings and promised no
+      // whisper run (the --transcript contract); retiming it would break both.
+      !opts.transcript &&
+      backend.kind !== "remote" &&
+      existsSync(cfg.whisperPath) &&
+      existsSync(retimeModelPath) &&
+      existsSync(audioPath)
+    ) {
+      const retimed = await phases.time("transcribe", () =>
+        retimeCaptions({
+          ffmpegPath: tools.ffmpegPath,
+          whisperPath: cfg.whisperPath,
+          modelPath: retimeModelPath,
+          model: requestedKey.model,
+          ...(requestedKey.language !== undefined ? { language: requestedKey.language } : {}),
+          ...(whisperPromptFor(dictionary) !== undefined ? { prompt: whisperPromptFor(dictionary)! } : {}),
+          audioPath,
+          work,
+          map,
+          transcript,
+          durationSec: sourceProbe.duration,
+        }),
+      );
+      console.log(retimed.line);
+      captionDisplayTimes = retimed.displayTimes;
+    }
+  }
   const baseCaptionLines = buildCaptionLines(transcript, map, {
+    ...(captionDisplayTimes ? { displayTimes: captionDisplayTimes } : {}),
     // GRAPHIC cues only: a plain take is presentationally a gap, and letting
     // the fill's derived boundaries re-split caption lines would change
     // caption output for zero visual reason (PLAN Task A4.4).

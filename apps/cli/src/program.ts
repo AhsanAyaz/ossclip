@@ -544,6 +544,7 @@ export function buildProgram(): Command {
         "(set it once with watermark: true in ~/.ossclip/config.json)",
     )
     .option("--no-watermark", "no wordmark, even when the config turns it on")
+    .option("--no-caption-retime", "time captions from the transcript's stamps instead of re-timing them on the cut audio (one extra whisper pass)")
     // Same tri-state shape as --watermark above (positive declared first so
     // commander's default stays undefined = "not typed"): the config's
     // `coverInVideo` key supplies the default (resolveCoverInVideo), and a
@@ -802,6 +803,7 @@ export function buildProgram(): Command {
       const startedMs = Date.now();
       try {
         const result = await produce(input, {
+          captionRetime: opts.captionRetime,
           out: opts.out,
           cleanup,
           transcript: opts.transcript,
@@ -1009,6 +1011,7 @@ export function buildProgram(): Command {
     .action(async (input: string, opts) => {
       const cleanup = CleanupLevelSchema.parse(opts.cleanup);
       const result = await produce(input, {
+        captionRetime: opts.captionRetime,
         cleanup,
         transcript: opts.transcript,
         render: false,

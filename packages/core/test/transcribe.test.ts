@@ -52,6 +52,12 @@ describe("whisperArgs", () => {
     ]);
   });
 
+  // The caption retime pass only (caption-retime.ts): context kept, -mc 0 dropped.
+  it("drops -mc 0 for keepContext, and only then", () => {
+    expect(whisperArgs({ ...opts, keepContext: true }, "/w/audio.wav")).not.toContain("-mc");
+    expect(whisperArgs({ ...opts, keepContext: false }, "/w/audio.wav")).toContain("-mc");
+  });
+
   // whisper.cpp defaults to English without -l, which decodes garbage out of
   // a non-English fine-tune (Urdu field test 2026-08-05).
   it("appends -l <code> when a language is set", () => {
