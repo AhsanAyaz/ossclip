@@ -15,7 +15,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { bundle, type WebpackOverrideFn } from "@remotion/bundler";
+import { bundle } from "@remotion/bundler";
 import {
   openBrowser,
   renderMedia,
@@ -28,6 +28,7 @@ import { partialClipPath } from "../scene-clip";
 import { injectCsp } from "./csp";
 import { DRAWN_COMPOSITION_ID, drawnEntrySource, drawnStillFrames, type DrawnRenderProps } from "./entry-source";
 import { drawnPreviewOptions, drawnPreviewProps } from "./preview-options";
+import { drawnWebpackOverride } from "./webpack-override";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -45,33 +46,15 @@ export const DRAWN_HOST_PATH = join(HERE, "DrawnSceneHost.tsx");
 const RENDERER_NODE_MODULES = join(HERE, "..", "..", "node_modules");
 
 /**
- * The webpack change a drawn bundle needs, over Remotion's config.
- *
- * The alias is EXACT (`$`): only the specifier `@ossclip/scenes/draw` itself,
- * the one module the static check lets a scene import. It points at the
- * kit's resolved source file, and it applies to every importer, the scene AND
- * DrawnSceneHost, so both get one module instance and one React context
- * (§167). Without that shared instance the scene's `useTheme()` throws
- * "outside <DrawProvider>" under a host that mounted one.
+ * The react-dom (and its scheduler) that belongs to the React Remotion
+ * aliases: resolved from @remotion/bundler's own location, the same place
+ * Remotion's `require.resolve('react')` runs from. See webpack-override.ts.
  */
-function drawnWebpackOverride(kitEntry: string): WebpackOverrideFn {
-  return (config) => {
-    const alias = config.resolve?.alias ?? {};
-    if (Array.isArray(alias)) {
-      // Remotion 4.0.499 writes an object; an array form would need merging
-      // by entry, and guessing at it could silently drop Remotion's own
-      // react/remotion aliases, which is two Reacts on the page.
-      throw new Error("drawn-scene bundle: Remotion's webpack alias is an array; expected an object");
-    }
-    return {
-      ...config,
-      resolve: {
-        ...config.resolve,
-        modules: [RENDERER_NODE_MODULES, "node_modules"],
-        alias: { ...alias, "@ossclip/scenes/draw$": kitEntry },
-      },
-    };
-  };
+function remotionReactDomPaths(): { reactDomDir: string; schedulerDir: string } {
+  const fromBundler = createRequire(createRequire(import.meta.url).resolve("@remotion/bundler"));
+  const reactDomPkg = fromBundler.resolve("react-dom/package.json");
+  const schedulerPkg = createRequire(reactDomPkg).resolve("scheduler/package.json");
+  return { reactDomDir: dirname(reactDomPkg), schedulerDir: dirname(schedulerPkg) };
 }
 
 /**
@@ -107,7 +90,7 @@ export async function bundleDrawnScene(a: { scenePath: string; workDir: string; 
   const serveUrl = await bundle({
     entryPoint,
     publicDir: a.publicDir,
-    webpackOverride: drawnWebpackOverride(kitEntry),
+    webpackOverride: drawnWebpackOverride({ kitEntry, rendererNodeModules: RENDERER_NODE_MODULES, ...remotionReactDomPaths() }),
   });
   const indexPath = join(serveUrl, "index.html");
   await writeFile(indexPath, injectCsp(await readFile(indexPath, "utf8")));
