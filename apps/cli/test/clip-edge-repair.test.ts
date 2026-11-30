@@ -111,14 +111,17 @@ describe.skipIf(!hasFfmpeg)("produce: the editor's word list on a --clip project
     return body.words;
   };
   /** production.json with the run's tmp paths and the planning timestamp
-   * taken out — every other byte is deterministic on the mock provider. */
+   * taken out (and the input-hash workdir name) — every other byte is deterministic on the mock provider. */
   const normalized = (work: string) =>
     readFileSync(join(work, "production.json"), "utf8")
       .split(libraryDir)
       .join("<LIB>")
       .split(dir)
       .join("<DIR>")
-      .replace(/"at": "[^"]+"/, '"at": "<AT>"');
+      .replace(/"at": "[^"]+"/, '"at": "<AT>"')
+      // The workdir is named by the sha1 of the generated take.mp4, whose
+      // bytes depend on the local ffmpeg build — not on anything produce does.
+      .replace(/take-[0-9a-f]{8}\//g, "take-<HASH>/");
 
   const SPLIT: Repair = { startWord: 6, endWord: 6, heard: "agents", correction: "AI agents" };
 

@@ -10,7 +10,7 @@
       "hasAudio": true,
       "audioSampleRate": 44100
     },
-    "audioPath": "<DIR>/wd-inside/take-78f7ac6b/audio.wav",
+    "audioPath": "<DIR>/wd-inside/take-<HASH>/audio.wav",
     "face": null
   },
   "cleanup": "standard",
