@@ -1,5 +1,5 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { z } from "zod/v4";
 import {
   ProductionSchema,
@@ -7,7 +7,15 @@ import {
   buildPremiereProject,
   buildPremiereXmlMarkers,
   buildResolveMarkerEdl,
+  cutClipArgs,
+  cutClipFilter,
+  filterScriptStyle,
+  cutClipPieces,
+  cutClipWords,
+  cutClipWordsFile,
   keptPauses,
+  loadConfig,
+  run,
   type CleanupLevel,
 } from "@ossclip/core";
 import { expandHome } from "./paths";
@@ -44,6 +52,10 @@ export const ExportFormatSchema = z.enum([
   // (plan 2026-08-13). A distinct name, not a flag on premiere-xml — the two
   // answer different questions ("review my cuts" vs "hand me the edit").
   "premiere-project",
+  // The cut itself as a plain video + a word-timing sidecar on its clock, so
+  // another tool can lay graphics over ossclip's cut and captions. Not an NLE
+  // format — no markers, no project — hence a name that says what you get.
+  "cut-clip",
 ]);
 export type ExportFormat = z.infer<typeof ExportFormatSchema>;
 
@@ -57,6 +69,9 @@ const FORMAT_EXTENSIONS: Record<ExportFormat, string> = {
   // silently clobber the file they sent their editor. Distinct default,
   // same importable extension.
   "premiere-project": "project.xml",
+  // NOT bare "mp4": the input is usually `<name>.mp4`, and the default path
+  // would be the very file ffmpeg is reading from.
+  "cut-clip": "cut.mp4",
 };
 
 /**
@@ -103,6 +118,21 @@ export const RenderPropsExportSchema = z.object({
   punch: z.object({ scale: z.number(), allowed: z.array(z.boolean()) }).optional(),
 });
 
+/**
+ * The slice of `render-props.json` the cut-clip export needs, parsed for the
+ * same reason as `RenderPropsExportSchema`. Here a caption word's `start` and
+ * `end` ARE required, unlike the project export's: the sidecar exists to
+ * carry those times, so a word without them is an error, not a word to guess.
+ */
+export const RenderPropsCutClipSchema = z.object({
+  spans: RenderPropsExportSchema.shape.spans,
+  captionLines: z.array(
+    z.object({
+      words: z.array(z.object({ text: z.string(), start: z.number(), end: z.number() })),
+    }),
+  ),
+});
+
 /** Same shape as produce's `defaultOutPath`: beside the input, new extension. */
 export function defaultExportPath(input: string, format: ExportFormat): string {
   return input.replace(/(\.[^.]+)?$/, `.${FORMAT_EXTENSIONS[format]}`);
@@ -131,6 +161,8 @@ export interface AnalyzeResult {
   outPath: string;
   /** The SRT sidecar — present only for `premiere-project` (two-file format). */
   srtPath?: string;
+  /** The word-timing sidecar — present only for `cut-clip` (two-file format). */
+  wordsPath?: string;
   /** Suggested-cut markers — one per remove segment. */
   markerCount: number;
   /** Informational kept-pause markers (§142 round 2) — counted separately
@@ -212,6 +244,72 @@ export async function runAnalyze(
       workdir: result.workdir,
       outPath,
       srtPath,
+      markerCount,
+      pauseCount,
+      sourceDurationSec: result.sourceDurationSec,
+      phaseTimings: result.phaseTimings,
+    };
+  }
+
+  if (opts.format === "cut-clip") {
+    // Cuts ONE source file: a folder input's production names the folder,
+    // while its spans are on the clock of a workdir-internal concatenation —
+    // there is no input file for ffmpeg to trim.
+    const sourcePath = production.source.path;
+    const isFile = await stat(sourcePath).then((s) => s.isFile(), () => false);
+    if (!isFile) {
+      throw new Error(
+        `cut-clip needs a single input file — ${sourcePath} is not one (a folder of clips cannot be cut-clip exported)`,
+      );
+    }
+    // render-props, not the cutlist: the spans and caption words are the
+    // RENDER's own, so the clip and its words match what produce would show.
+    const props = RenderPropsCutClipSchema.parse(
+      JSON.parse(await readFile(join(result.workdir, "render-props.json"), "utf8")),
+    );
+    const { fps } = production.source.probe;
+    // The probe records audio presence (ProbeSchema.hasAudio), so a silent
+    // screen recording gets a video-only graph instead of an [0:a] that
+    // ffmpeg would reject.
+    const { hasAudio } = production.source.probe;
+    const { pieces, durationSec } = cutClipPieces(props.spans, fps);
+    if (pieces.length === 0) throw new Error("cut-clip: the cut keeps nothing to export");
+    const words = cutClipWords(props.captionLines, props.spans, pieces, durationSec);
+    // Same binary produce uses (config / OSSCLIP_FFMPEG / `ossclip setup`),
+    // never a bare "ffmpeg" off PATH.
+    const { ffmpegPath } = loadConfig();
+    const clipArgs = {
+      input: sourcePath,
+      outPath,
+      fps,
+      filter: cutClipFilter(pieces, { hasAudio }),
+      filterScriptPath: join(result.workdir, "cut-clip.filter"),
+      hasAudio,
+    };
+    let built = cutClipArgs(clipArgs);
+    // A graph long enough to need a file is spelled for THIS ffmpeg.
+    if (built.script) built = cutClipArgs({ ...clipArgs, scriptStyle: await filterScriptStyle(ffmpegPath) });
+    const { args, script } = built;
+    if (script) await writeFile(script.path, script.text);
+    try {
+      await run(ffmpegPath, args);
+    } finally {
+      if (script) await rm(script.path, { force: true });
+    }
+    // Same basename, .words.json — beside the clip so the pair travels together.
+    const wordsPath = outPath.replace(/(\.[^.]+)?$/, ".words.json");
+    await writeFile(
+      wordsPath,
+      JSON.stringify(cutClipWordsFile({ clipBasename: basename(outPath), durationSec, words }), null, 2),
+    );
+    console.log(
+      `✓ cut-clip → ${outPath} + ${wordsPath} ` +
+        `(${pieces.length} pieces, ${durationSec.toFixed(1)} s, ${words.length} words)`,
+    );
+    return {
+      workdir: result.workdir,
+      outPath,
+      wordsPath,
       markerCount,
       pauseCount,
       sourceDurationSec: result.sourceDurationSec,

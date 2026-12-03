@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JSDOM } from "jsdom";
@@ -15,11 +15,12 @@ import { ExportFormatSchema, defaultExportPath, runAnalyze } from "../src/analyz
  */
 
 describe("ExportFormatSchema", () => {
-  it("accepts fcpxml, resolve-edl, premiere-xml and premiere-project", () => {
+  it("accepts fcpxml, resolve-edl, premiere-xml, premiere-project and cut-clip", () => {
     expect(ExportFormatSchema.parse("fcpxml")).toBe("fcpxml");
     expect(ExportFormatSchema.parse("resolve-edl")).toBe("resolve-edl");
     expect(ExportFormatSchema.parse("premiere-xml")).toBe("premiere-xml");
     expect(ExportFormatSchema.parse("premiere-project")).toBe("premiere-project");
+    expect(ExportFormatSchema.parse("cut-clip")).toBe("cut-clip");
   });
 
   it("a typo is an error, never a silent fallback (CLAUDE.md: parse, don't coerce)", () => {
@@ -42,6 +43,9 @@ describe("defaultExportPath", () => {
     // Distinct from premiere-xml's default: both are importable .xml, but a
     // shared default path would silently clobber yesterday's marker export.
     expect(defaultExportPath("/takes/demo.mp4", "premiere-project")).toBe("/takes/demo.project.xml");
+    // The cut itself: never the input's own path — `demo.mp4` would be
+    // overwritten by ffmpeg mid-read.
+    expect(defaultExportPath("/takes/demo.mp4", "cut-clip")).toBe("/takes/demo.cut.mp4");
   });
 
   it("an extensionless input just gains the suffix", () => {
@@ -148,6 +152,87 @@ describe.skipIf(!hasFfmpeg)("runAnalyze — behavioural", () => {
         expect(doc.querySelector("effectid")!.textContent).toBe("basic");
         const srt = readFileSync(result.srtPath!, "utf8");
         expect(srt).toMatch(/\d+\n\d\d:\d\d:\d\d,\d\d\d --> /);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    "cut-clip writes the cut video and a words sidecar on the clip's clock",
+    async () => {
+      const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        const result = await runAnalyze(join(dir, "take.mp4"), {
+          cleanup: "standard",
+          format: "cut-clip",
+          transcript: join(dir, "transcript.json"),
+          workdir: join(dir, "work-cut-clip"),
+        });
+        expect(result.outPath).toBe(join(dir, "take.cut.mp4"));
+        expect(result.wordsPath).toBe(join(dir, "take.cut.words.json"));
+        expect(existsSync(result.outPath)).toBe(true);
+        // The long-graph script is a temporary; nothing is left in the workdir.
+        expect(existsSync(join(result.workdir, "cut-clip.filter"))).toBe(false);
+
+        const sidecar = JSON.parse(readFileSync(result.wordsPath!, "utf8"));
+        expect(Object.keys(sidecar).sort()).toEqual(["duration", "source", "transcriber", "words"]);
+        expect(sidecar.source).toBe("take.cut.mp4");
+        expect(sidecar.transcriber).toBe("ossclip");
+        expect(typeof sidecar.duration).toBe("number");
+        // Every caption word the render shows, in order, none dropped.
+        const props = JSON.parse(
+          readFileSync(join(result.workdir, "render-props.json"), "utf8"),
+        ) as { captionLines: { words: { text: string }[] }[] };
+        expect(sidecar.words.map((w: { text: string }) => w.text)).toEqual(
+          props.captionLines.flatMap((l) => l.words.map((w) => w.text)),
+        );
+        expect(sidecar.words.length).toBeGreaterThan(0);
+        for (const w of sidecar.words as { text: string; start: number; end: number }[]) {
+          expect(Object.keys(w).sort()).toEqual(["end", "start", "text"]);
+          expect(w.end).toBeGreaterThan(w.start);
+          expect(w.end).toBeLessThanOrEqual(sidecar.duration + 0.001);
+        }
+
+        // The synthetic take has dead air, so the clip is SHORTER than the
+        // 6 s source — and the file is as long as the sidecar says.
+        expect(sidecar.duration).toBeLessThan(6);
+        const probe = (stream: "v:0" | "a:0") =>
+          Number(
+            execFileSync("ffprobe", [
+              "-v", "error", "-select_streams", stream,
+              "-show_entries", "stream=duration", "-of", "csv=p=0", result.outPath,
+            ]).toString().trim(),
+          );
+        // Within a frame for video; audio within a frame plus AAC priming.
+        expect(Math.abs(probe("v:0") - sidecar.duration)).toBeLessThan(1 / 30 + 1e-3);
+        expect(Math.abs(probe("a:0") - sidecar.duration)).toBeLessThan(0.06);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+    120_000,
+  );
+
+  it(
+    "cut-clip refuses a folder of clips: it cuts one source file",
+    async () => {
+      const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+      try {
+        const folder = join(dir, "clips");
+        mkdirSync(folder, { recursive: true });
+        copyFileSync(join(dir, "take.mp4"), join(folder, "a.mp4"));
+        await expect(
+          runAnalyze(folder, {
+            cleanup: "standard",
+            format: "cut-clip",
+            transcript: join(dir, "transcript.json"),
+            workdir: join(dir, "work-cut-clip-folder"),
+            out: join(dir, "folder.cut.mp4"),
+          }),
+        ).rejects.toThrow(/cut-clip needs a single input file/);
+        expect(existsSync(join(dir, "folder.cut.mp4"))).toBe(false);
       } finally {
         spy.mockRestore();
       }

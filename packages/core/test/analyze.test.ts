@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { analyze, deriveThreshold, percentile, subtractSpans } from "../src/analyze";
+import { analyze, deriveThreshold, levelStatsFromAstats, percentile, regionLevelDb, subtractSpans } from "../src/analyze";
 import { buildCutlist } from "../src/cutlist";
 import type { Span, Transcript, Word } from "../src/schema";
 
@@ -150,5 +150,34 @@ describe("analyze — acoustics decide, transcript vetoes", () => {
     const r = cutlist.find((s) => s.kind === "remove")!;
     expect(r.srcIn - 0.4).toBeGreaterThanOrEqual(0.06);
     expect(3.0 - r.srcOut).toBeGreaterThanOrEqual(0.1);
+  });
+});
+
+describe("levelStatsFromAstats", () => {
+  const line = (v: string): string => `lavfi.astats.Overall.RMS_level=${v}`;
+
+  it("keeps a digitally silent window in its place in the series", () => {
+    // ATS take, 2026-12-03 (a gated mic): 7 of 3774 windows were −inf and
+    // were dropped, so every reading after the first one sat up to 0.7 s
+    // early. Dead air at 323.9–324.5 s read as the speech that follows it,
+    // the dead-air override never fired, and 0.64 s of silence shipped.
+    const out = [line("-20.5"), line("-inf"), line("-inf"), line("-21.0"), line("-95.0"), line("-19.5")].join("\n");
+    const stats = levelStatsFromAstats(out);
+    expect(stats.windowsDb).toHaveLength(6);
+    // Window 4 (0.4–0.5 s) is the quiet one, where the audio has it.
+    expect(regionLevelDb(stats.windowsDb, stats.windowSec, 0.4, 0.5)).toBe(-95);
+    expect(regionLevelDb(stats.windowsDb, stats.windowSec, 0.1, 0.3)).toBeLessThan(-100);
+  });
+
+  it("measures floor and speech from the windows that have a level", () => {
+    const withGate = levelStatsFromAstats([line("-20"), line("-inf"), line("-60"), line("-22")].join("\n"));
+    const without = levelStatsFromAstats([line("-20"), line("-60"), line("-22")].join("\n"));
+    expect(withGate.floorDb).toBe(without.floorDb);
+    expect(withGate.speechDb).toBe(without.speechDb);
+    expect(withGate.thresholdDb).toBe(without.thresholdDb);
+  });
+
+  it("falls back to the fixed threshold when nothing was measured", () => {
+    expect(levelStatsFromAstats("")).toMatchObject({ floorDb: -60, speechDb: -20, thresholdDb: -35, windowsDb: [] });
   });
 });

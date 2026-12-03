@@ -61,6 +61,12 @@ export interface BloopSpan {
    * and the report must say so out loud (`formatBloopSpan`).
    */
   truncated?: boolean;
+  /**
+   * True when the start was set by where the NEXT take restarts
+   * (`restartAnchor`) instead of by the marker's own sentence start — said in
+   * the report line, because that start is inferred from matching words.
+   */
+  restartAnchored?: boolean;
 }
 
 /**
@@ -97,6 +103,89 @@ const FUZZY_MIN_MARKER_LEN = 6;
 // "blooper" → "looker" is exactly this: 2 edits (drop the "b", substitute
 // "p" for "k"). Found in the wild — see the guard test in blooper.test.ts.
 const FUZZY_MAX_DISTANCE = 2;
+
+/** How many of the retake's opening words are compared against what came before. */
+const RESTART_PROBE_WORDS = 8;
+/** Opening words that must agree for a restart anywhere in a clause… */
+const RESTART_MIN_WORDS = 3;
+/** …or at the start of a sentence or clause, where two are evidence enough. */
+const RESTART_MIN_WORDS_AT_CLAUSE = 2;
+
+/**
+ * Where the attempt the marker spoiled BEGAN, read off the retake that follows
+ * it: the word index before the marker at which the retake's opening words
+ * were first said, or null when nothing before the marker opens the same way.
+ *
+ * "Back to the start of the marker's sentence" assumes the speaker restarts
+ * that sentence. On the ATS take (2026-12-03) five of eleven marked flubs
+ * broke the assumption, both ways:
+ *  - restart a sentence EARLIER — "But the reality is that no ATS actually
+ *    does that. AI blooper. But the reality is that no ATS tool does that."
+ *    The marker's sentence is the two-word fragment; the sentence before it
+ *    shipped next to its own retake (three times on that take).
+ *  - restart MID-sentence — "…and the tool is usually parsing failures, Not
+ *    really what you said in the heading, blooper. Not really in the
+ *    beginning…": whisper wrote the good list and the flub as one sentence,
+ *    and 23 s of good take went with the flub (twice).
+ * In every case the retake's first words repeat the bad attempt's first
+ * words, so they locate its start exactly.
+ *
+ * The search covers the marker's sentence and the one before it, no further:
+ * a restart reaches back to the lead-in sentence, not across the take. The
+ * longest agreement wins and the EARLIEST of equals, so a stutter inside the
+ * attempt cannot pull the start forward.
+ *
+ * The two directions do not carry the same risk, so they do not get the same
+ * bar. Starting LATER than the sentence start only ever keeps more: two
+ * agreeing words are enough at a clause start ("…failures, Not really" /
+ * "Not really"), three anywhere; "of the" recurring mid-clause is chance.
+ * Reaching BACK a sentence removes a sentence the old rule kept, so it needs
+ * three words and they must open that sentence: "This is fine. … blooper.
+ * This is the good take." shares "this is" and must not lose "This is fine."
+ */
+function restartAnchor(
+  transcript: Transcript,
+  sentenceStart: number,
+  markerIndex: number,
+  isMarker: (i: number) => boolean,
+): number | null {
+  const words = transcript.words;
+  const token = (i: number): string => normalizeToken(words[i]!.text);
+  const restart: string[] = [];
+  for (let k = markerIndex + 1; k < words.length && restart.length < RESTART_PROBE_WORDS; k++) {
+    // Another marker right away means there is no retake yet to read.
+    if (isMarker(k)) break;
+    restart.push(token(k));
+  }
+  if (restart.length < RESTART_MIN_WORDS_AT_CLAUSE) return null;
+  let floor = sentenceStart;
+  if (floor > 0) {
+    floor--;
+    while (floor > 0 && !isSentenceStart(transcript, floor)) {
+      if (words[markerIndex]!.end - words[floor - 1]!.start > MAX_WALKBACK_SEC) break;
+      floor--;
+    }
+  }
+  let best: number | null = null;
+  let bestLen = 0;
+  for (let p = floor; p < markerIndex; p++) {
+    let n = 0;
+    while (n < restart.length && p + n < markerIndex && restart[n] !== "" && token(p + n) === restart[n]) n++;
+    const atSentence = isSentenceStart(transcript, p);
+    const atClause = atSentence || /[,;:]$/.test(words[p - 1]?.text ?? "");
+    const enough =
+      p < sentenceStart
+        ? atSentence && n >= RESTART_MIN_WORDS
+        : n >= RESTART_MIN_WORDS || (n >= RESTART_MIN_WORDS_AT_CLAUSE && atClause);
+    if (enough) {
+      if (n > bestLen) {
+        best = p;
+        bestLen = n;
+      }
+    }
+  }
+  return best;
+}
 
 interface MarkerMatch {
   /** Normalized text of the transcript word that matched. */
@@ -135,6 +224,16 @@ function matchMarker(wordText: string, want: string): MarkerMatch | null {
     return { surface: norm, exact: false };
   }
   return null;
+}
+
+/**
+ * Whether `text` is the marker as `findBloopSpans` would take it, exact or
+ * misheard. For the second listen of the finished cut: a decode word this
+ * matches is the marker still playing (caption-retime.ts, cut-check.ts).
+ */
+export function isBloopMarker(text: string, marker: string): boolean {
+  const want = normalizeToken(marker);
+  return want !== "" && matchMarker(text, want) !== null;
 }
 
 /** Whether one token is the plain s/es plural of the other. */
@@ -201,6 +300,15 @@ export function findBloopSpans(
       start--;
     }
 
+    // The retake that follows says where the attempt really began — a
+    // sentence earlier, or part-way into this one (restartAnchor). A start
+    // found that way is a real boundary, so it is no longer a capped guess.
+    const sentenceStart = start;
+    const anchor = restartAnchor(transcript, start, i, (k) => matchAt(k) !== null);
+    if (anchor !== null && anchor !== start) {
+      start = anchor;
+      truncated = false;
+    }
     // Extend the end through the marker's trailing dead air (2026-08-16
     // incident, see MAX_MARKER_BLEED_SEC): repeatedly absorb any silence that
     // starts within the bleed window and ends past the current end. The loop
@@ -227,6 +335,13 @@ export function findBloopSpans(
     // index arm never sees — the incident's "And" debris sat between two
     // attempts that were not word-index adjacent once the first end grew.
     const prev = spans[spans.length - 1];
+    // Flagged only when the restart changed the cut: an anchor that lands in
+    // the previous attempt, where the merge below would have gone anyway, is
+    // not news for the report.
+    const joinsPrev = (at: number): boolean =>
+      prev !== undefined && (at <= prev.endWord + 1 || words[at]!.start <= prev.endSec);
+    let restartAnchored =
+      start !== sentenceStart && !(joinsPrev(start) && joinsPrev(sentenceStart));
     let markers = 1;
     let matched = match.exact ? [] : [match.surface];
     if (prev && (start <= prev.endWord + 1 || words[start]!.start <= prev.endSec)) {
@@ -235,6 +350,7 @@ export function findBloopSpans(
       markers = prev.markers + 1;
       matched = [...prev.matched, ...matched];
       truncated = truncated || prev.truncated === true;
+      restartAnchored = restartAnchored || prev.restartAnchored === true;
       // A merged span must never shrink: the previous extension already
       // proved that audio dead.
       endSec = Math.max(endSec, prev.endSec);
@@ -249,6 +365,7 @@ export function findBloopSpans(
       marker: want,
       matched,
       ...(truncated ? { truncated: true } : {}),
+      ...(restartAnchored ? { restartAnchored: true } : {}),
     });
   }
   return spans;
@@ -279,5 +396,8 @@ export function formatBloopSpan(transcript: Transcript, span: BloopSpan): string
   const capped = span.truncated
     ? " (walk-back capped at 30s — unpunctuated stretch; check this cut)"
     : "";
-  return `"${said}"${attempts}${fuzzy}${capped}`;
+  // The start was read off the retake's opening words, not off punctuation:
+  // say so, so a wrong match is visible in the report instead of silent.
+  const anchored = span.restartAnchored ? " (starts where the retake picks up)" : "";
+  return `"${said}"${attempts}${fuzzy}${capped}${anchored}`;
 }

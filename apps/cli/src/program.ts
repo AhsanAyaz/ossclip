@@ -322,7 +322,7 @@ export function buildProgram(): Command {
       "input video file, or a folder of clips to concatenate (by name; see --sort)",
     )
     .option("-o, --out <path>", "output video path (default: <input>.ossclip.mp4)")
-    .option("--cleanup <level>", "exact | light | standard | aggressive", "standard")
+    .option("--cleanup <level>", "exact | light | standard | aggressive | tight", "standard")
     .option("--transcript <path>", "inject a transcript JSON instead of running whisper")
     .option("--no-render", "stop after writing production.json / render props")
     .option(
@@ -984,7 +984,7 @@ export function buildProgram(): Command {
     .command("transcribe")
     .description("run the pipeline up to the transcript and cut report, no render")
     .argument("<input>", "input video file")
-    .option("--cleanup <level>", "exact | light | standard | aggressive", "standard")
+    .option("--cleanup <level>", "exact | light | standard | aggressive | tight", "standard")
     .option("--transcript <path>", "inject a transcript JSON instead of running whisper")
     .option("--noise-db <db>", "override the measured silence threshold, e.g. -30", parseFloat)
     .option("--workdir <dir>", "cache/work directory")
@@ -1054,11 +1054,12 @@ export function buildProgram(): Command {
       "--format <format>",
       "export format: fcpxml (Final Cut Pro) | premiere-xml (Premiere markers) | " +
         "premiere-project (Premiere, cuts applied + camera keyframes + .srt captions sidecar) | " +
-        "resolve-edl (Resolve coloured timeline markers — its fcpxml import drops markers)",
+        "resolve-edl (Resolve coloured timeline markers — its fcpxml import drops markers) | " +
+        "cut-clip (the cut as an .mp4 at source resolution + a .words.json of caption word times on its clock; single input file only)",
       "fcpxml",
     )
     .option("--out <path>", "export file path (default: <input>.<format>)")
-    .option("--cleanup <level>", "exact | light | standard | aggressive", "standard")
+    .option("--cleanup <level>", "exact | light | standard | aggressive | tight", "standard")
     .option("--transcript <path>", "inject a transcript JSON instead of running whisper")
     .option("--noise-db <db>", "override the measured silence threshold, e.g. -30", parseFloat)
     .option("--workdir <dir>", "cache/work directory")

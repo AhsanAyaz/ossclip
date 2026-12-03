@@ -7,7 +7,7 @@ heart of the product: everything else consumes what it decides.
 
 - Transcription (whisper), or an injected transcript via `--transcript`
 - Silence and filler detection, and the measured noise floor (`--noise-db` overrides it)
-- Cutlist construction at four cleanup levels: `exact`, `light`, `standard` (default), `aggressive`
+- Cutlist construction at five cleanup levels: `exact`, `light`, `standard` (default), `aggressive`, `tight`
 - Caption line layout, written into `render-props.json` as `captionLines`
 - Framing: face detection, subject classification per span, crop and zoom planning
 - Non-Latin languages via `--whisper-language` (Urdu shipped 2026-08-19)

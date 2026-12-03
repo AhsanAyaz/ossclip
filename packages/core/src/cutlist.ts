@@ -23,6 +23,13 @@ const POLICIES: Record<Exclude<CleanupLevel, "exact">, LevelPolicy> = {
   light: { pauseMin: 1.2, tightenTo: 0.3, removeFillers: false, leadKeep: 0.35, tailKeep: 0.45 },
   standard: { pauseMin: 0.7, tightenTo: 0.22, removeFillers: true, leadKeep: 0.25, tailKeep: 0.35 },
   aggressive: { pauseMin: 0.5, tightenTo: 0.18, removeFillers: true, leadKeep: 0.12, tailKeep: 0.15 },
+  // For a reel (ATS take, 2026-12-03): a 0.3–0.7 s hesitation mid-sentence
+  // reads as the speaker stopping and starting again, and `aggressive` still
+  // left six of them in 139 s. Same residual gap and ends as `aggressive` —
+  // only the bar for "a pause worth closing" moves. The detector's own floor
+  // is silencedetect's 0.35 s minimum, so that, not 0.3, is the shortest
+  // pause this can reach; pauses under it are sub-silence breaths.
+  tight: { pauseMin: 0.3, tightenTo: 0.18, removeFillers: true, leadKeep: 0.12, tailKeep: 0.15 },
 };
 
 /** Dead air kept before the first word / after the last word. Exported for
@@ -40,6 +47,20 @@ const FILLER_NEIGHBOR_PAD = 0.02;
  */
 const SILENCE_PAD_IN = 0.06;
 const SILENCE_PAD_OUT = 0.1;
+/**
+ * The quiet a cut leaves on each side of a join at this level: after the last
+ * word before it (`padInSec`) and before the first word after it
+ * (`padOutSec`). One definition for the pause rule below and for
+ * cut-edge-snap.ts, so a blooper or retake join breathes exactly like a
+ * tightened pause. `exact` cuts nothing; it gets the floors.
+ */
+export function joinPads(level: CleanupLevel): { padInSec: number; padOutSec: number } {
+  const tightenTo = level === "exact" ? 0 : POLICIES[level].tightenTo;
+  return {
+    padInSec: Math.max(tightenTo * 0.4, SILENCE_PAD_IN),
+    padOutSec: Math.max(tightenTo * 0.6, SILENCE_PAD_OUT),
+  };
+}
 /** Kept fragments shorter than this (holding no word) are folded into the cut. */
 const MIN_KEEP = 0.25;
 /**
@@ -54,6 +75,22 @@ const MIN_KEEP = 0.25;
  * worded gaps stay protected exactly as §124's follow-up demands.
  */
 const MIN_KEEP_AFTER_RETAKE = 0.35;
+/**
+ * A WORDLESS kept gap up to this long is folded when a blooper or retake cut
+ * flanks it. ATS take, 2026-12-03: "…AI written resumes. Blooper. [pause]
+ * And the fourth myth…" — the transcript has no word for that "Blooper", so
+ * no marker rule saw it; the retake rule cut the attempt up to "resumes.",
+ * the pause rule cut the pause, and 0.39 s of audible "blooper" stayed
+ * between the two cuts as a keep with no word in it. That is 0.09 s over
+ * `tight`'s wordless fold and 0.04 s over the sliver rule above.
+ *
+ * Wordless audio wedged between a discarded attempt and another cut is the
+ * attempt's own debris: the marker the recognizer dropped, a sigh, "ugh".
+ * The general fold stops at `pauseMin` so a breath or a laugh mid-take
+ * survives; next to a take cut that reasoning runs the other way. One second
+ * holds a slowly said marker and nothing sentence-sized.
+ */
+const MAX_WORDLESS_AFTER_TAKE_CUT = 1.0;
 
 interface Removal {
   start: number;
@@ -65,6 +102,12 @@ interface Removal {
    * inside a (stretched) word stamp; transcript-derived ones must not.
    */
   source: "acoustic" | "transcript";
+  /**
+   * A blooper or retake cut, or a removal one was merged into. Tracked apart
+   * from `reason` because a merge hands the reason to the LONGER piece: a
+   * retake merged with a longer silence reads `silence` from then on.
+   */
+  takeCut?: boolean;
 }
 
 export interface BuildCutlistArgs {
@@ -136,6 +179,7 @@ export function buildCutlist({
       reason: "retake",
       confidence: 1,
       source: "acoustic",
+      takeCut: true,
     });
   }
 
@@ -151,6 +195,7 @@ export function buildCutlist({
       reason: "retake",
       confidence: r.confidence ?? 0.9,
       source: "acoustic",
+      takeCut: true,
     });
   }
 
@@ -189,8 +234,9 @@ export function buildCutlist({
       if (pauseDur <= policy.pauseMin) continue;
       // Keep 40% of the residual gap after the previous word (trailing energy),
       // 60% before the next (breath pre-roll) — never less than the safety pads.
-      const start = pause.start + Math.max(policy.tightenTo * 0.4, SILENCE_PAD_IN);
-      const end = pause.end - Math.max(policy.tightenTo * 0.6, SILENCE_PAD_OUT);
+      const pads = joinPads(level);
+      const start = pause.start + pads.padInSec;
+      const end = pause.end - pads.padOutSec;
       if (end - start >= MIN_REMOVAL) {
         removals.push({
           start,
@@ -300,10 +346,18 @@ export function buildCutlist({
       prev !== undefined &&
       gap <= MIN_KEEP_AFTER_RETAKE &&
       (prev.reason === "retake" || r.reason === "retake");
-    if (prev && (overlapping || foldableGap || retakeSliver)) {
+    // Wordless audio between a take cut and another cut
+    // (MAX_WORDLESS_AFTER_TAKE_CUT's why).
+    const takeDebris =
+      prev !== undefined &&
+      wordless &&
+      gap <= MAX_WORDLESS_AFTER_TAKE_CUT &&
+      (prev.takeCut === true || r.takeCut === true);
+    if (prev && (overlapping || foldableGap || retakeSliver || takeDebris)) {
       const prevDur = prev.end - prev.start;
       const curDur = r.end - r.start;
       prev.end = Math.max(prev.end, r.end);
+      if (r.takeCut) prev.takeCut = true;
       if (curDur > prevDur) prev.reason = r.reason;
       prev.confidence = Math.min(prev.confidence, r.confidence);
     } else {

@@ -91,6 +91,7 @@ import {
   formatCutReport,
   formatGraphicsAccounting,
   findBloopSpans,
+  isBloopMarker,
   formatBloopSpan,
   findRetakeGroups,
   formatRetakeGroup,
@@ -168,6 +169,15 @@ import {
   measureFaceInWindows,
   pickCoverFrame,
   measureLevels,
+  cutCheck,
+  edgeLevelsDb,
+  formatCutCheck,
+  filterScriptStyle,
+  joinPads,
+  snapTakeCuts,
+  type AddedWord,
+  type WordedTakeCut,
+  type Word,
   probe,
   produceScenes,
   PRODUCER_PROMPT_VERSION,
@@ -178,6 +188,8 @@ import {
   resolveTheme,
   run,
   runWhisper,
+  spreadCrammedWords,
+  addHeardWords,
   alignRestamp,
   compressArgs,
   compressionLine,
@@ -317,6 +329,7 @@ import {
 } from "@ossclip/core";
 import { recordRecentProject } from "./edit";
 import { retimeCaptions } from "./caption-retime-run";
+import { readWav16Mono, type Wav16Mono } from "./wav";
 import { clipImportLine, importClip } from "./clip-import";
 import {
   SCRIPT_REPORT_BASENAME,
@@ -2815,14 +2828,18 @@ export async function planSilenceCompression(p: {
  *    new transcript reads exactly as it always would have;
  *  - the TIMES come from a decode of the same take with its long silences
  *    removed, mapped back to the take's clock — with no silence to smear
- *    into, whisper's stamps land on the speech.
+ *    into, whisper's stamps land on the speech;
+ *  - and the words ONLY that second decode heard, between two words both
+ *    have, are added (restamp.ts, `addHeardWords`): the whole-take pass
+ *    drops the first word after a pause, spoken blooper markers included.
  *
  * Neither pass alone is enough. The whole-take pass put 31% of a 13-minute
  * recording's words inside silence; the silence-removed pass fixed that
  * (0.4%) but, with the pauses gone, wrote 488 words in stretches with no
  * capital or punctuation, which the blooper walk-back, retake split and
  * sentence snap all read. `alignRestamp` (restamp.ts) is the join: count-
- * and text-preserving, so word indices are the whole-take decode's.
+ * and text-preserving, so every whole-take word keeps its text and order;
+ * `addHeardWords` then only inserts between them.
  *
  * A take without a plan, and a single file without one, decode exactly as
  * before. `tag` keeps each pass's sidecar files apart; restamp reports land
@@ -2849,14 +2866,43 @@ export async function decodeTakes(
   ): Promise<Transcript> => {
     const text = await decode(src, tag);
     const wav = join(p.work, `${base}-speech.wav`);
-    const { args, script } = compressArgs(src, wav, plan);
+    let built = compressArgs(src, wav, plan);
+    // Long enough to need a file: spelled for THIS ffmpeg (ffmpeg-script.ts).
+    // The dedicated option the first version always used is gone on ffmpeg
+    // 8+, and there a long stop-start recording lost this whole pass.
+    if (built.script) built = compressArgs(src, wav, plan, await filterScriptStyle(p.ffmpegPath));
+    const { args, script } = built;
     if (script) await writeFile(script.path, script.text);
     try {
       await run(p.ffmpegPath, args);
       const timed = await decode(wav, `${tag}-speech`);
-      const joined = alignRestamp(text.words, remapWords(timed.words, plan), 0);
-      p.reports?.push(...joined.reports);
-      return { ...text, words: joined.words };
+      const timedSrc = remapWords(timed.words, plan);
+      const joined = alignRestamp(text.words, timedSrc, 0);
+      // The first listen's text, plus what only the second heard between two
+      // words both have (addHeardWords): a spoken marker the whole-take pass
+      // dropped cannot be cut by anything that reads the transcript.
+      const heard = addHeardWords(joined.words, text.words, timedSrc);
+      // Stamps crammed into an impossible burst are laid back over their
+      // stretch of speech (caption-spread.ts), here and not only at the
+      // caption stage, because the CUT reads them. Blender take, from
+      // scratch: the second listen timed "blooper." as 8.07–9.38 and the
+      // six words of the retake after it inside 9.38–9.97, so the marker's
+      // cut ran to 9.65 and took the retake's whole first sentence with it.
+      // The pauses are the gaps in the plan — the silences this take was
+      // compressed across — on one uncut clock.
+      const pauses = plan.slice(1).map((seg, k) => ({ start: plan[k]!.srcEnd, end: seg.srcStart }));
+      const lastEnd = Math.max(plan[plan.length - 1]?.srcEnd ?? 0, heard.words[heard.words.length - 1]?.end ?? 0);
+      const laid = spreadCrammedWords(
+        heard.words,
+        new TimeMap([{ srcIn: 0, srcOut: lastEnd + 1, kind: "keep" }]),
+        pauses.filter((s) => s.end > s.start),
+      );
+      p.reports?.push(...joined.reports, ...heard.reports);
+      if (laid.moved > 0) {
+        p.reports?.push(`${laid.moved} word time(s) crammed into a burst were spread over their speech`);
+      }
+      // Times only: whatever else a word carries rides along untouched.
+      return { ...text, words: heard.words.map((w, k) => ({ ...w, start: laid.words[k]!.start, end: laid.words[k]!.end })) };
     } finally {
       await rm(wav, { force: true });
       if (script) await rm(script.path, { force: true });
@@ -3673,13 +3719,48 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
       for (const line of formatScriptRetake(transcript, r).split("\n")) console.log(`  ▸ ${line}`);
     }
   }
+  // A take cut's edges are word stamps: the start a stamped word start, the
+  // end a stamped word end stretched to the end of the silence after it. On
+  // the ATS take (2026-12-03) six of eighteen such edges played on a word, so
+  // what buildCutlist is handed has its edges moved into the measured gap
+  // (cut-edge-snap.ts). Only buildCutlist's copy moves: `bloops` and
+  // `retakes` stay as detected for the report lines and the script pass,
+  // which address words, not seconds. An unreadable wav leaves the stamps as
+  // they were — the cut check further down still says where they landed.
+  let takeWav: Wav16Mono | null = null;
+  if (opts.cleanup !== "exact" && (bloops.length > 0 || retakes.length > 0)) {
+    try {
+      takeWav = await readWav16Mono(audioPath);
+    } catch (err) {
+      console.log(
+        `  ⚠ take cuts left on their word stamps (${(err as Error).message.split("\n")[0]})`,
+      );
+    }
+  }
+  const intoGaps = <T extends WordedTakeCut>(
+    cuts: readonly T[],
+    words: readonly Word[],
+  ): { cuts: T[]; moved: number } =>
+    takeWav
+      ? snapTakeCuts(cuts, words, takeWav.samples, takeWav.sampleRate, {
+          thresholdDb: opts.noiseDb ?? levels.thresholdDb,
+          ...joinPads(opts.cleanup),
+        })
+      : { cuts: [...cuts], moved: 0 };
+  const bloopCuts = intoGaps(bloops, transcript.words);
+  const retakeCuts = intoGaps(retakes, transcript.words);
+  if (bloopCuts.moved + retakeCuts.moved > 0) {
+    console.log(
+      `▸ take cuts: ${bloopCuts.moved + retakeCuts.moved} edge(s) moved off a word stamp into the gap beside it`,
+    );
+  }
   let cutlist: Segment[] = buildCutlist({
     transcript,
     analysis,
     duration: sourceProbe.duration,
     level: opts.cleanup,
-    bloops,
-    retakes,
+    bloops: bloopCuts.cuts,
+    retakes: retakeCuts.cuts,
   });
   let map = new TimeMap(cutlist);
   // Known limit (§128): the sanity valve can cancel a legitimate retake cut
@@ -4124,8 +4205,10 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
       analysis,
       duration: sourceProbe.duration,
       level: opts.cleanup,
-      bloops,
-      retakes,
+      // Same gap-snapped copies as the whole-take cutlist above, re-made
+      // because the spans were re-detected against the slice.
+      bloops: intoGaps(bloops, rawTranscript.words).cuts,
+      retakes: intoGaps(retakes, rawTranscript.words).cuts,
     });
     // Asked of buildCutlist's OWN output, before the window bound: bounding
     // wraps a valve's single whole-take `keep` in `clip` removals, and the
@@ -6049,6 +6132,11 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
   // binary or model (the test suite) skips it, leaving captions exactly as
   // before. Never fails the run (retimeCaptions degrades to null).
   let captionDisplayTimes: Map<number, { start: number; end: number }> | null = null;
+  let captionHiddenWords: Set<number> | null = null;
+  /** Words only the cut's decode heard that are captioned (caption-retime.ts). */
+  let captionAddedWords: AddedWord[] | null = null;
+  /** The two listens' disagreements, for the cut check; null = not retimed. */
+  let captionDisagreement: { unheard: number[]; uncaptioned: Word[] } | null = null;
   {
     const retimeModelPath = whisperModelPath(requestedKey.model, cfg.modelDir);
     if (
@@ -6072,16 +6160,54 @@ export async function produce(inputArg: string, opts: ProduceOptions): Promise<P
           audioPath,
           work,
           map,
+          cutlist,
           transcript,
           durationSec: sourceProbe.duration,
+          ...(opts.blooperMarker ? { blooperMarker: opts.blooperMarker } : {}),
+          silences: analysis.silences,
         }),
       );
       console.log(retimed.line);
       captionDisplayTimes = retimed.displayTimes;
+      captionHiddenWords = retimed.hiddenWords;
+      captionAddedWords = retimed.addedWords;
+      if (retimed.unheard !== null && retimed.uncaptioned !== null) {
+        captionDisagreement = { unheard: retimed.unheard, uncaptioned: retimed.uncaptioned };
+      }
     }
+  }
+  // The cut check (cut-check.ts): joins on speech, long pauses, caption spots
+  // — measured on every run because on the ATS take each was found by hand.
+  // It warns only: never fails the run, never changes the cut. The threshold
+  // is the one the silences were detected with, so "louder than silence"
+  // means what it meant when the cut was made.
+  const cutCheckLines: string[] = [];
+  const blooperMarkerWord = opts.blooperMarker;
+  if (map.spans.length > 0 && existsSync(audioPath)) {
+    try {
+      const wav = await readWav16Mono(audioPath);
+      const check = cutCheck({
+        map,
+        words: transcript.words,
+        silences: analysis.silences,
+        thresholdDb: opts.noiseDb ?? levels.thresholdDb,
+        edgeDb: (t) => edgeLevelsDb(wav.samples, wav.sampleRate, [t])[0]!,
+        captions: captionDisagreement,
+        audio: wav,
+        ...(blooperMarkerWord ? { isMarker: (text: string) => isBloopMarker(text, blooperMarkerWord) } : {}),
+      });
+      cutCheckLines.push(...formatCutCheck(check));
+      await writeFile(join(work, "cut-check.json"), JSON.stringify(check, null, 2));
+    } catch (err) {
+      cutCheckLines.length = 0;
+      cutCheckLines.push(`  ⚠ cut check skipped (${(err as Error).message.split("\n")[0]})`);
+    }
+    for (const line of cutCheckLines) console.log(line);
   }
   const baseCaptionLines = buildCaptionLines(transcript, map, {
     ...(captionDisplayTimes ? { displayTimes: captionDisplayTimes } : {}),
+    ...(captionHiddenWords && captionHiddenWords.size > 0 ? { hiddenWords: captionHiddenWords } : {}),
+    ...(captionAddedWords && captionAddedWords.length > 0 ? { addedWords: captionAddedWords } : {}),
     // GRAPHIC cues only: a plain take is presentationally a gap, and letting
     // the fill's derived boundaries re-split caption lines would change
     // caption output for zero visual reason (PLAN Task A4.4).
@@ -6666,6 +6792,9 @@ ${formatCueReport(scriptOutcomes)} (FINDINGS §158)
   // that did not look for logos says so rather than looking like one that
   // found none.
   report += `\n${logoFinderLine}\n`;
+  // The cut check's block as printed when it ran (empty when nothing was
+  // kept), so the report people forward carries what the console said.
+  if (cutCheckLines.length > 0) report += `\n${cutCheckLines.join("\n")}\n`;
   if (provider) {
     report += formatUsageReport(provider.usage, cfg.pricing);
     // A cached run has no usage block to print, and used to leave the report

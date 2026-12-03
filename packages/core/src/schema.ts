@@ -17,7 +17,7 @@ export const TranscriptSchema = z.object({
 });
 export type Transcript = z.infer<typeof TranscriptSchema>;
 
-export const CleanupLevelSchema = z.enum(["exact", "light", "standard", "aggressive"]);
+export const CleanupLevelSchema = z.enum(["exact", "light", "standard", "aggressive", "tight"]);
 export type CleanupLevel = z.infer<typeof CleanupLevelSchema>;
 
 export const RemovalReasonSchema = z.enum(["silence", "pause", "filler", "retake", "user", "clip"]);

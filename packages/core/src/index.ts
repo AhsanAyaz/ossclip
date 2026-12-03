@@ -65,6 +65,7 @@ export * from "./kit-rebase";
 export * from "./export-edl";
 export * from "./export-premiere-xml";
 export * from "./export-premiere-project";
+export * from "./export-cut-clip";
 export * from "./export-xmeml-util";
 export * from "./config";
 export * from "./resolution";
@@ -100,4 +101,8 @@ export * from "./added-scenes";
 // editor page's, so it is exported here only.
 export * from "./storyboard/plan";
 export { run } from "./exec";
+export * from "./ffmpeg-script";
 export * from "./caption-retime";
+export * from "./cut-check";
+export * from "./cut-edge-snap";
+export * from "./caption-spread";

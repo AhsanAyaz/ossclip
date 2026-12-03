@@ -158,7 +158,7 @@ Edits land in `<workdir>/overrides.json` — a file the producer never writes. R
 | `--clip <seconds>` | produce only the strongest ~N-second window of a long take, sentence-snapped (requires `--produce`; a source already at or under the target is produced whole). The report says what was chosen and why |
 | `--intent "<text>"` | what the video should be — steers the producer's editorial choices |
 | `--speaker "<who>"` | who is on camera, e.g. `"Ahsan, host of Code with Ahsan"`. Helps the repair pass recognise a mangled name and stops grounding flagging it |
-| `--cleanup <level>` | `exact` \| `light` \| `standard` \| `aggressive`. How hard to cut silence and fillers |
+| `--cleanup <level>` | `exact` \| `light` \| `standard` \| `aggressive` \| `tight`. How hard to cut silence and fillers; `tight` also closes the short mid-sentence hesitations (0.35 s and up), for reels |
 | `--aspect <ratio>` | `9:16` (default) or `16:9` — landscape export with landscape-native layouts |
 | `--resolution <height>` | `1080` (default), `1440`, `2160`, or `auto` — `auto` keeps the pixels a 4K source still has *after* the crop, snapped to a half step, never under 1080p and capped at 2160. Invisible on the platforms that cap at 1080p, real on YouTube; a folder run sizes by its smallest clip. Config key: `"resolution"` |
 | `--source-fit <mode>` | `cover` crops to fill; `contain` shows the whole frame inset — the landscape-source escape hatch |
@@ -173,7 +173,7 @@ Edits land in `<workdir>/overrides.json` — a file the producer never writes. R
 | `--script <file>` | plan the graphics from your video script instead of letting the producer choose: each `🎬` cue becomes a scene on the words its `🗣️` lines are spoken at (matched to the kept take, so a line from a cut blooper never matches). A cue may start with `[ComponentName]` to force a component, `clip: <file>` to place a transparent clip (ProRes 4444 `.mov` or VP9 `.webm` with alpha, up to 500 MB, relative to the script's folder), or `screen:` to mark a screen recording. Cues whose lines were not found are skipped and listed — the report shows every cue as placed, skipped, shortened or reported, and `script-report.json` in the workdir has the same list. The project keeps a copy of the script, so the editor's Re-plan still works after the file moves. Implies `--produce`; cannot be combined with `--clip` or `--scenes`. At most 40 cues |
 | `--force-component <id>` | debug: render every graphic with one component (e.g. `FlowDiagram`) to exercise it on real copy |
 | `--source-is-edited` | the source is already an edited reel with burned-in text — keep ossclip's graphics off it (also what enables the source-text scan) |
-| `--blooper-marker <word>` | say the word on camera and the flubbed take is cut, back to the start of the sentence it spoiled. Matching is fuzzy (edit distance), so a whisper mishearing like "looker" for "blooper" still counts — every fuzzy hit is named in the report. Off unless given |
+| `--blooper-marker <word>` | say the word on camera and the flubbed take is cut, back to where it began: the start of the sentence it spoiled, or the place the next take picks up from when that is a sentence earlier or part-way into one (the report says which). The cut's two ends are moved off the words into the quiet beside them. Matching is fuzzy (edit distance), so a whisper mishearing like "looker" for "blooper" still counts — every fuzzy hit is named in the report. Off unless given |
 | `--collapse-retakes` | legacy no-op, kept parseable so recorded `command.json` replays don't error. Retake collapsing — consecutive near-identical sentences reduced to the last complete attempt — now runs automatically with `--blooper-marker`; bloopers and retakes go hand-in-hand, so no marker means no retake cuts |
 | `--sort <order>` | when `<input>` is a folder: `name` (default, plain codepoint sort, matches `ls`) or `mtime` (oldest first) — the order clips get concatenated in. Ignored for a file input |
 | `--sfx` / `--sfx-level <level>` | place sound effects on the beats the producer planned — whooshes, dings, risers, and (at `meme`) a record scratch. `subtle` \| `normal` (default) \| `meme`, which is the only level that unlocks the meme-tagged sounds; the level also sets the density budget (2 / 4 / 8 placements per minute). `--sfx-level` implies `--sfx`. Needs `--produce`: sounds are placed against the beat sheet, and a run without one warns and stays silent. The bundled CC0 starter pack is the library; drop your own in `~/.ossclip/sfx/<pack>/pack.json` (a user pack beats the bundled one on id), and `"sfxBundledPack": false` in `~/.ossclip/config.json` runs the menu on your packs alone. Config keys: `"sfx"`, `"sfxLevel"` |
@@ -206,6 +206,8 @@ Each NLE reads a different dialect, so pick the format for yours (this matters: 
 | `fcpxml` (default) | Final Cut Pro | File → Import → XML |
 
 Pauses the analyzer *detected but kept* (below the cut bar) are exported too — `pause 0.40s (kept)`, Lavender in Resolve — so a gap you can see in your waveform is never unexplained. `--out <path>` overrides the destination (default: beside the input, e.g. `take.xml`); the analysis flags above (`--cleanup`, `--blooper-marker`, `--whisper-model`, …) all apply. Everything here was shaped by a working editor's feedback on real footage — FINDINGS §142.
+
+`--format cut-clip` is the one format that cuts for you: it writes the cut itself as `<input>.cut.mp4` (the kept pieces joined on frame boundaries with a short audio fade at each join; no captions or graphics drawn on it) and `<input>.cut.words.json` beside it — every caption word with its start and end on that clip's clock. It is for when another tool draws the captions and graphics and ossclip only makes the cut. It takes one video file; a folder of takes is not supported.
 
 ### Remote transcription (weak-CPU machines)
 
@@ -290,7 +292,7 @@ ossclip reports a few **anonymous usage events**, so development effort goes whe
 - `cli_first_run` — once, when the first-run notice is shown
 - `produce_completed` — wall-clock duration, the provider *name* (or `none`), whether `--produce` / `--clip` / a render ran, the aspect, the scene count, the source length **as a bucket only** (`<1m`, `1-5m`, `5-15m`, `>15m`), which branch of the input prompt supplied the file — a suggestion, the picker, typing, or the command line, as a branch name and never a path — and a per-phase duration **bucket** (`<10s`, `10-60s`, `1-5m`, `5-15m`, `>15m`) for each pipeline phase that ran: transcription, LLM planning, render, ffmpeg
 - `produce_failed` — the error's class name (e.g. `Error`), never its message
-- `transcribe_completed` — for a bare `ossclip transcribe`: the `--cleanup` level by name (`exact` | `light` | `standard` | `aggressive`) and the source length as the same bucket
+- `transcribe_completed` — for a bare `ossclip transcribe`: the `--cleanup` level by name (`exact` | `light` | `standard` | `aggressive` | `tight`) and the source length as the same bucket
 - `analyze_completed` — for `ossclip analyze`: the export format name (e.g. `fcpxml`), the `--cleanup` level, the source length bucket, the marker count, and the same per-phase duration buckets
 - `analyze_failed` — the error's class name, never its message
 - `editor_opened` — when `ossclip edit` starts its server
@@ -320,7 +322,8 @@ DO_NOT_TRACK=1           # the ecosystem-wide standard, honored too
 - **Repairs** ASR mishearings before anything is drawn, so a graphic and the caption under it can never spell the same word two different ways. Strictly near-homophones only — it will refuse a rewrite and say so.
 - **Frames** on the measured face rather than a constant, including sources that are letterboxed or that change framing mid-take (those get normalized to one field of view before anything else runs).
 - **Plans** scenes from the transcript, then checks its own choices: a layout that would crop the speaker's head is rewritten, and copy that isn't grounded in what was actually said is flagged.
-- **Captions** every word, routed around any text already burned into the source.
+- **Captions** every word, routed around any text already burned into the source. After the cut is made the cut audio is listened to a second time: caption times come from that listen, a word the cut removed is not shown, and a word the first transcript lost after a pause is added (each one is named in the run's output).
+- **Checks** its own cut. Every run ends with a `▸ check:` block — also in `report.txt` and `<workdir>/cut-check.json` — listing cut edges that land on a word, pauses of 0.45 s or more left in the cut, and places where the second listen heard something other than the caption. It only reports: it never changes the cut or fails the run.
 - **Covers** — writes `<out>.cover.jpg` sized for the platform the aspect targets. With `--produce` the cover carries the hook text; without it, the sharpness-scored face frame ships on its own.
 
 > AI can make mistakes. The cut, the captions and every graphic are generated — review the output (the editor and `report.txt` exist for exactly that) before publishing.

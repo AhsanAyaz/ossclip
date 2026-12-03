@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { OverrideDocSchema } from "../src/overrides";
 import {
+  MAX_HEARD_RUN,
+  addHeardWords,
   alignRestamp,
   captionKeyMs,
   rekeyCaptionRecords,
@@ -106,6 +108,83 @@ describe("alignRestamp", () => {
   it("stays monotone and non-negative on an empty decode", () => {
     const out = alignRestamp(words([["a", 1, 2]]), [], 0);
     expect(out.words).toEqual(words([["a", 1, 2]]));
+  });
+});
+
+describe("addHeardWords", () => {
+  const w = (text: string, start: number, end: number): Word => ({ text, start, end });
+  /** The join, as decodeTakes makes it: first listen's text, second listen's times, then the additions. */
+  const join = (text: Word[], timed: Word[]) => addHeardWords(alignRestamp(text, timed, 0).words, text, timed);
+
+  it("adds the marker and the retake the whole-take listen dropped (Blender take)", () => {
+    // Said: "The people on the internet, [pause] blooper. The people on the
+    // internet are crazy." The whole-take listen wrote one clean sentence.
+    const text = [w("The", 3.58, 3.7), w("people", 3.7, 4.24), w("on", 4.24, 4.42), w("the", 4.42, 4.83), w("internet", 4.83, 9.92), w("are", 9.92, 9.93), w("crazy,", 9.93, 9.97)];
+    const timed = [
+      w("The", 3.58, 3.63),
+      w("people", 3.63, 3.97),
+      w("on", 3.97, 4.08),
+      w("the", 4.08, 4.25),
+      w("internet,", 4.25, 5.0),
+      w("blooper.", 7.9, 8.2),
+      w("The", 8.2, 8.29),
+      w("people", 8.29, 8.48),
+      w("on", 8.48, 8.54),
+      w("the", 8.54, 8.63),
+      w("internet", 8.63, 8.88),
+      w("are", 8.88, 9.03),
+      w("crazy.", 9.03, 9.6),
+    ];
+    const out = join(text, timed);
+    expect(out.words.map((x) => x.text).join(" ")).toBe(
+      "The people on the internet blooper. The people on the internet are crazy,",
+    );
+    // The added words carry the second listen's times; the rest are restamped as before.
+    expect(out.words[5]).toEqual(w("blooper.", 7.9, 8.2));
+    expect(out.words[11]!.start).toBeCloseTo(8.88, 6);
+    expect(out.reports).toEqual(['second listen added "blooper. The people on the internet" after "internet"']);
+  });
+
+  it("adds a single word lost after a pause, and nothing where the listens agree", () => {
+    const text = [w("resumes", 370.82, 371.28), w("fixed.", 371.28, 371.78), w("hired", 374.97, 375.28)];
+    const timed = [w("resumes", 370.95, 371.44), w("fixed.", 371.44, 371.92), w("Comment", 374.89, 375.24), w("hired", 375.36, 375.54)];
+    expect(join(text, timed).words.map((x) => x.text)).toEqual(["resumes", "fixed.", "Comment", "hired"]);
+    const same = join(text, [timed[0]!, timed[1]!, timed[3]!]);
+    expect(same.words.map((x) => x.text)).toEqual(["resumes", "fixed.", "hired"]);
+    expect(same.reports).toEqual([]);
+  });
+
+  it("leaves the first listen's own word alone: a second opinion is not an addition", () => {
+    const text = [w("AI", 249.73, 249.98), w("slopes", 249.98, 250.61), w("fail", 250.61, 251.17)];
+    const timed = [w("AI", 249.96, 250.15), w("slops", 250.15, 250.63), w("fail", 250.63, 251.02)];
+    expect(join(text, timed).words.map((x) => x.text)).toEqual(["AI", "slopes", "fail"]);
+  });
+
+  it("needs an agreed word on both sides", () => {
+    const text = [w("AI", 2, 2.3), w("fail", 2.3, 2.8)];
+    expect(join(text, [w("Generic", 1.5, 1.9), w("AI", 2, 2.3), w("fail", 2.3, 2.8)]).words).toHaveLength(2);
+    expect(join(text, [w("AI", 2, 2.3), w("fail", 2.3, 2.8), w("badly", 2.8, 3.2)]).words).toHaveLength(2);
+  });
+
+  it("refuses a bare repeat of the neighbouring words — a decode loop — but not one with the marker in it", () => {
+    const text = [w("you", 1, 1.2), w("know", 1.2, 1.5), w("that", 2.5, 2.8)];
+    const loop = [w("you", 1, 1.2), w("know", 1.2, 1.5), w("you", 1.6, 1.8), w("know", 1.8, 2.1), w("that", 2.5, 2.8)];
+    expect(join(text, loop).words).toHaveLength(3);
+    const retake = [w("you", 1, 1.2), w("know", 1.2, 1.5), w("blooper", 1.55, 1.6), w("you", 1.6, 1.8), w("know", 1.8, 2.1), w("that", 2.5, 2.8)];
+    expect(join(text, retake).words.map((x) => x.text).join(" ")).toBe("you know blooper you know that");
+  });
+
+  it("reports, and does not add, a run longer than the cap", () => {
+    const text = [w("one", 1, 1.2), w("two", 30, 30.2)];
+    const extra = Array.from({ length: MAX_HEARD_RUN + 1 }, (_, k) => w(`x${k}`, 2 + k, 2.5 + k));
+    const out = join(text, [w("one", 1, 1.2), ...extra, w("two", 30, 30.2)]);
+    expect(out.words).toHaveLength(2);
+    expect(out.reports[0]).toMatch(/^second listen heard 13 more words after "one" — too many to add unchecked/);
+  });
+
+  it("does not add punctuation the second listen split off as its own word", () => {
+    const text = [w("fine", 1, 1.4), w("then", 1.4, 1.8)];
+    expect(join(text, [w("fine", 1, 1.4), w(",", 1.4, 1.41), w("then", 1.45, 1.8)]).words).toHaveLength(2);
   });
 });
 

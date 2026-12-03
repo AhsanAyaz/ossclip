@@ -1,3 +1,4 @@
+import { filterScriptArgs, type FilterScriptStyle } from "../ffmpeg-script";
 import type { Word } from "../schema";
 import type { TakeWindow } from "./take-transcripts";
 
@@ -162,22 +163,51 @@ const secArg = (s: number): string => String(Number(s.toFixed(6)));
 const INLINE_FILTER_MAX_CHARS = 8000;
 
 /**
+ * The terms added up as a balanced tree of parentheses: `((a+b)+(c+d))`.
+ *
+ * ffmpeg's expression parser nests one level per `+` in a flat `a+b+c+…`,
+ * and newer builds cap the nesting at 100: on n9.1 (2026-12-03) a 110-term
+ * selection — a cut with 110 kept pieces, or a recording with 110 stretches
+ * of speech — fails with "Error while parsing expression … Cannot allocate
+ * memory", inline or from a file, and took the caption retime or the
+ * two-pass transcript with it. Balanced, 1 880 terms nest eleven deep and
+ * select the same frames (measured: the output is exactly the summed length).
+ * Up to two terms it is the flat form, byte for byte.
+ */
+export function balancedSum(terms: readonly string[]): string {
+  if (terms.length === 0) return "0";
+  if (terms.length <= 2) return terms.join("+");
+  const build = (lo: number, hi: number): string => {
+    if (hi - lo === 1) return terms[lo]!;
+    const mid = lo + Math.ceil((hi - lo) / 2);
+    return `(${build(lo, mid)}+${build(mid, hi)})`;
+  };
+  const mid = Math.ceil(terms.length / 2);
+  // The outermost pair needs no parentheses of its own.
+  return `${build(0, mid)}+${build(mid, terms.length)}`;
+}
+
+/**
  * ffmpeg args writing exactly `plan`'s segments, in order, as 16 kHz mono
  * PCM. `asetnsamples` makes every frame 10 ms (`p=0`: no padded final
  * frame), each `between` window sits half a frame inside the segment so a
  * frame starting on a boundary is never ambiguous, and `asetpts` re-stamps
  * the kept frames contiguously. A long selection is returned as `script`,
- * for the caller to write before spawning.
+ * for the caller to write before spawning — and to build again with the
+ * style `filterScriptStyle` reports for its ffmpeg, since the default only
+ * suits ffmpeg 7 and later.
  */
 export function compressArgs(
   src: string,
   out: string,
   plan: readonly CompressionSegment[],
+  /** How this ffmpeg reads a filter from a file (ffmpeg-script.ts). */
+  scriptStyle: FilterScriptStyle = "file-option",
 ): { args: string[]; script?: { path: string; text: string } } {
   const half = 1 / GRID_PER_SEC / 2;
-  const select = plan
-    .map((s) => `between(t,${secArg(s.srcStart - half)},${secArg(s.srcEnd - half)})`)
-    .join("+");
+  const select = balancedSum(
+    plan.map((s) => `between(t,${secArg(s.srcStart - half)},${secArg(s.srcEnd - half)})`),
+  );
   const filter = `asetnsamples=n=${SAMPLES_PER_FRAME}:p=0,aselect='${select}',asetpts=N/SR/TB`;
   const tail = ["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", out];
   if (filter.length <= INLINE_FILTER_MAX_CHARS) {
@@ -185,7 +215,7 @@ export function compressArgs(
   }
   const path = `${out}.filter`;
   return {
-    args: ["-y", "-hide_banner", "-i", src, "-filter_script:a", path, ...tail],
+    args: ["-y", "-hide_banner", "-i", src, ...filterScriptArgs(scriptStyle, "audio", path), ...tail],
     script: { path, text: filter },
   };
 }
@@ -219,11 +249,35 @@ const MIN_WORD_SEC = 0.02;
  * whisper stretching a word over the splice would otherwise rebuild the
  * multi-second words this exists to remove. No word is ever dropped — the
  * windowed attempt lost 8 real ones that way (§159).
+ *
+ * `straddle: "majority"` (the caption retime's decode of the cut) instead
+ * gives a word that runs across a splice to the NEXT segment when most of it
+ * lies there. Whisper hears the cut as one continuous take, so a word spoken
+ * right after a join is routinely stamped a few ms before it: "Now" 7 ms
+ * before and 150 ms after (ATS take, 2026-12-03) was pinned to 20 ms at the
+ * end of the piece before, and its caption came up a beat early. The default
+ * stays "start": the transcription pass's stamps feed the cutlist, and that
+ * path's behaviour is not this fix's to change.
  */
-export function remapWords<W extends Word>(words: readonly W[], plan: readonly CompressionSegment[]): W[] {
+export function remapWords<W extends Word>(
+  words: readonly W[],
+  plan: readonly CompressionSegment[],
+  opts: { straddle?: "start" | "majority" } = {},
+): W[] {
   if (plan.length === 0) return words.map((w) => ({ ...w }));
   return words.map((w) => {
     const at = locate(w.start, plan);
+    const next = plan[at.k + 1];
+    if (
+      opts.straddle === "majority" &&
+      next !== undefined &&
+      w.end > next.dstStart &&
+      w.end - next.dstStart > next.dstStart - w.start
+    ) {
+      const start = next.srcStart;
+      const end = Math.max(Math.min(next.srcStart + (w.end - next.dstStart), next.srcEnd), start + MIN_WORD_SEC);
+      return { ...w, start, end };
+    }
     const seg = plan[at.k]!;
     // A word pinned to a segment's end (whisper stamped it on the splice, or
     // past the last segment) takes its minimum length INSIDE the segment:

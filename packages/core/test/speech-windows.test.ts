@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  balancedSum,
   compressArgs,
   compressionLine,
   compressionPlan,
@@ -160,10 +161,42 @@ describe("compressArgs", () => {
     const out = compressArgs("/w/audio.wav", "/w/audio-speech.wav", plan);
     expect(out.script).toBeDefined();
     expect(out.script!.path).toBe("/w/audio-speech.wav.filter");
-    expect(out.script!.text.startsWith("asetnsamples=n=160:p=0,aselect='between(t,")).toBe(true);
-    expect(out.args).toContain("-filter_script:a");
+    // The long selection is a balanced sum (balancedSum), so it opens on parentheses.
+    expect(out.script!.text).toMatch(/^asetnsamples=n=160:p=0,aselect='\(+between\(t,/);
+    // ffmpeg 7+ spelling by default; ffmpeg 6's when the caller asks for it.
     expect(out.args).not.toContain("-af");
-    expect(out.args[out.args.indexOf("-filter_script:a") + 1]).toBe("/w/audio-speech.wav.filter");
+    expect(out.args[out.args.indexOf("-/af") + 1]).toBe("/w/audio-speech.wav.filter");
+    const old = compressArgs("/w/audio.wav", "/w/audio-speech.wav", plan, "dedicated");
+    expect(old.script).toEqual(out.script);
+    expect(old.args[old.args.indexOf("-filter_script:a") + 1]).toBe("/w/audio-speech.wav.filter");
+    expect(old.args).not.toContain("-/af");
+  });
+});
+
+describe("balancedSum", () => {
+  it("is the flat sum up to two terms", () => {
+    expect(balancedSum([])).toBe("0");
+    expect(balancedSum(["a"])).toBe("a");
+    expect(balancedSum(["a", "b"])).toBe("a+b");
+  });
+
+  it("groups more terms in pairs, in order", () => {
+    expect(balancedSum(["a", "b", "c"])).toBe("(a+b)+c");
+    expect(balancedSum(["a", "b", "c", "d", "e"])).toBe("((a+b)+c)+(d+e)");
+  });
+
+  it("never nests deeper than the tree is tall: 1500 terms stay under ffmpeg's cap of 100", () => {
+    const sum = balancedSum(Array.from({ length: 1500 }, (_, k) => `t${k}`));
+    let depth = 0;
+    let deepest = 0;
+    for (const ch of sum) {
+      if (ch === "(") deepest = Math.max(deepest, ++depth);
+      else if (ch === ")") depth--;
+    }
+    expect(depth).toBe(0);
+    expect(deepest).toBeLessThanOrEqual(11);
+    // Every term once, in order.
+    expect(sum.replace(/[()]/g, "").split("+")).toEqual(Array.from({ length: 1500 }, (_, k) => `t${k}`));
   });
 });
 
@@ -208,6 +241,19 @@ describe("remapWords", () => {
     const [w] = remapWords([{ text: "designer", start: 1.1, end: 1.6 }], plan);
     expect(w!.start).toBeCloseTo(1.95, 9);
     expect(w!.end).toBeCloseTo(2.15, 9);
+  });
+
+  it("with straddle: majority, puts a word that runs across a splice on the side holding most of it", () => {
+    // Caption retime, ATS take 2026-12-03: the cut's decode stamped "Now"
+    // 7 ms before a join and 150 ms after it. Pinned to the segment it starts
+    // in, it became a 20 ms word a beat before it is spoken.
+    const [w] = remapWords([{ text: "Now", start: 1.293, end: 1.45 }], plan, { straddle: "majority" });
+    expect(w!.start).toBeCloseTo(4.85, 9);
+    expect(w!.end).toBeCloseTo(5.0, 9);
+    // Mostly before the splice: stays where it starts, as without the option.
+    const [v] = remapWords([{ text: "designer", start: 1.1, end: 1.35 }], plan, { straddle: "majority" });
+    expect(v!.start).toBeCloseTo(1.95, 9);
+    expect(v!.end).toBeCloseTo(2.15, 9);
   });
 
   it("never drops a word and never ends one before it starts", () => {

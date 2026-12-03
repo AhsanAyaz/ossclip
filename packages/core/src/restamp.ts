@@ -108,6 +108,19 @@ function lcsPairs(a: readonly string[], b: readonly string[]): Array<[number, nu
 }
 
 /**
+ * The pairing `alignRestamp` matches on, as `[oldIndex, newIndex]`. Exported
+ * for the caption retime's second pass (caption-retime.ts), which has to know
+ * which decode words the first pass left unclaimed — the same deterministic
+ * LCS, so the two can never disagree about who matched whom.
+ */
+export function alignPairs(oldWords: readonly Word[], newWords: readonly Word[]): Array<[number, number]> {
+  return lcsPairs(
+    oldWords.map((w) => normalizeAlignToken(w.text)),
+    newWords.map((w) => normalizeAlignToken(w.text)),
+  );
+}
+
+/**
  * Re-stamp `oldWords` from a fresh decode of the same audio span.
  *
  * `newWords` carry CLIP-RELATIVE stamps (whisper decodes the sliced wav and
@@ -141,10 +154,7 @@ export function alignRestamp(
   const reports: string[] = [];
   if (oldWords.length === 0) return { words: [], mapping: [], reports };
 
-  const pairs = lcsPairs(
-    oldWords.map((w) => normalizeAlignToken(w.text)),
-    newWords.map((w) => normalizeAlignToken(w.text)),
-  );
+  const pairs = alignPairs(oldWords, newWords);
   if (pairs.length === 0) {
     reports.push(
       `re-transcription of ${spanStart.toFixed(3)}s matched none of the ${oldWords.length} ` +
@@ -219,6 +229,98 @@ export function alignRestamp(
     if (fromMs !== toMs) mapping.push({ fromMs, toMs });
   }
   return { words, mapping, reports };
+}
+
+/**
+ * The longest run of second-listen-only words taken into the transcript.
+ * Long enough for a sentence the first listen dropped whole (the Blender
+ * take's "blooper. The people on the internet" is six words); a longer run
+ * with nothing of the first listen in it is left out and reported.
+ */
+export const MAX_HEARD_RUN = 12;
+
+export interface HeardWordsResult {
+  /** `joined` with the added words in place. */
+  words: Word[];
+  /** One line per run added or refused, for the produce log. */
+  reports: string[];
+}
+
+/**
+ * Add to the joined transcript the words only the SECOND listen heard.
+ *
+ * `alignRestamp` keeps the first listen's text word for word, and for four
+ * recordings out of four (2026-12-03) that text had lost words the
+ * silence-removed listen has — always the same way, the first word or
+ * phrase after a pause:
+ *  - Blender take: "The people on the internet, [pause] blooper. The people
+ *    on the internet are crazy." came out as one clean sentence. The marker
+ *    and the retake were both gone, so nothing was cut and the flubbed
+ *    opening shipped.
+ *  - ATS take: two more spoken "blooper"s, and "Generic", "And", "in", and
+ *    "Comment" — the reel's own call-to-action keyword.
+ * Nine such runs, every one of them really said. A marker the transcript
+ * does not hold cannot be acted on by anything downstream, which is why this
+ * happens here and not at the caption stage.
+ *
+ * A run is added only where it cannot be a second opinion: between two words
+ * BOTH listens have, with no first-listen word of its own between them.
+ * Where the first listen has a word there ("slopes" against "slops") its
+ * text stands, as before. A run that repeats the words right beside it
+ * ("you know you know") is refused: without anything else in it, that is
+ * what a decode stuck in a loop looks like. With something else in it — the
+ * marker — it is a retake, and is added.
+ *
+ * `joined` is `alignRestamp(textWords, timedWords)`'s words (same indices as
+ * `textWords`); `timedWords` are already on the source clock.
+ */
+export function addHeardWords(
+  joined: readonly Word[],
+  textWords: readonly Word[],
+  timedWords: readonly Word[],
+): HeardWordsResult {
+  const pairs = alignPairs(textWords, timedWords);
+  const reports: string[] = [];
+  const token = (j: number): string => normalizeAlignToken(timedWords[j]?.text ?? "");
+  /** Text index → the heard words that follow it. */
+  const after = new Map<number, Word[]>();
+  for (let k = 0; k + 1 < pairs.length; k++) {
+    const [i0, j0] = pairs[k]!;
+    const [i1, j1] = pairs[k + 1]!;
+    const n = j1 - j0 - 1;
+    // Nothing extra heard here, or the first listen has its own word here.
+    if (n <= 0 || i1 !== i0 + 1) continue;
+    const run = timedWords.slice(j0 + 1, j1);
+    // Punctuation the second listen split off is not a word.
+    if (run.every((w) => normalizeAlignToken(w.text) === "")) continue;
+    const said = run.map((w) => w.text).join(" ");
+    const where = `after "${joined[i0]!.text}"`;
+    if (n > MAX_HEARD_RUN) {
+      reports.push(`second listen heard ${n} more words ${where} — too many to add unchecked: "${said}"`);
+      continue;
+    }
+    const echoes = (from: number): boolean => {
+      for (let m = 0; m < n; m++) if (token(j0 + 1 + m) === "" || token(from + m) !== token(j0 + 1 + m)) return false;
+      return true;
+    };
+    if ((j0 + 1 - n >= 0 && echoes(j0 + 1 - n)) || (j1 + n <= timedWords.length && echoes(j1))) continue;
+    // In place on the clock too: a run timed outside its neighbours is one
+    // the mapping back to the source could not place.
+    const lo = joined[i0]!.start;
+    const hi = joined[i1]!.end;
+    if (run.some((w, m) => w.start < lo || w.end > hi || w.end < w.start || (m > 0 && w.start < run[m - 1]!.start))) {
+      continue;
+    }
+    after.set(i0, run.map((w) => ({ ...w })));
+    reports.push(`second listen added "${said}" ${where}`);
+  }
+  if (after.size === 0) return { words: [...joined], reports };
+  const words: Word[] = [];
+  joined.forEach((w, i) => {
+    words.push(w);
+    for (const extra of after.get(i) ?? []) words.push(extra);
+  });
+  return { words, reports };
 }
 
 export interface RekeyResult {

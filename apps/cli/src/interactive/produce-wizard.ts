@@ -342,6 +342,7 @@ export async function produceWizard(
         { value: "light", label: "light" },
         { value: "standard", label: "standard", hint: "recommended" },
         { value: "aggressive", label: "aggressive" },
+        { value: "tight", label: "tight", hint: "for reels: closes short hesitations too" },
       ],
     }),
   ) as ProduceAnswers["cleanup"];

@@ -74,7 +74,7 @@ export interface ProduceExtras {
 export interface ProduceAnswers {
   input: string;
   aspect: "9:16" | "16:9";
-  cleanup: "exact" | "light" | "standard" | "aggressive";
+  cleanup: "exact" | "light" | "standard" | "aggressive" | "tight";
   graphics: boolean;
   intent?: string;
   out?: string;

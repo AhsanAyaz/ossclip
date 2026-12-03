@@ -200,6 +200,23 @@ export interface CaptionOptions {
    * stays the transcript's stamp. A word absent here keeps its stamp.
    */
   displayTimes?: ReadonlyMap<number, { start: number; end: number }>;
+  /**
+   * `transcript.words` indices the retime pass found the cut does not leave
+   * audible (caption-retime.ts, `RetimeResult.hidden`): a retake's last word
+   * whose stamp pokes a few hundredths past a hand-placed cut maps into kept
+   * time and would otherwise ship as a stray ("true. true.", ATS take
+   * 2026-12-03).
+   */
+  hiddenWords?: ReadonlySet<number>;
+  /**
+   * Words that are not in the transcript, each shown after
+   * `transcript.words[after]`, SOURCE clock (caption-retime.ts,
+   * `RetimeResult.added`): the first word after a pause that the transcript
+   * lost and the cut's decode heard ("Comment", ATS take 2026-12-03). Their
+   * `srcStart` is their own source start, so a caption edit keys on them like
+   * on any other word.
+   */
+  addedWords?: readonly { after: number; text: string; start: number; end: number }[];
 }
 
 /**
@@ -349,7 +366,25 @@ export function buildCaptionLines(
   const maxChoreoDur = opts.maxChoreographedDuration ?? (maxWords >= 6 ? 3.2 : 2.2);
 
   const mapped: CaptionWord[] = [];
+  const addedAfter = new Map<number, Array<{ text: string; start: number; end: number }>>();
+  for (const a of opts.addedWords ?? []) {
+    const list = addedAfter.get(a.after) ?? [];
+    list.push(a);
+    addedAfter.set(a.after, list);
+  }
+  // Placed straight after the word they follow, whether or not that word is
+  // shown — an added word stands on its own times.
+  const pushAdded = (i: number): void => {
+    for (const a of addedAfter.get(i) ?? []) {
+      const m = map.mapWord({ text: a.text, start: a.start, end: a.end } as Word);
+      if (m) mapped.push({ text: a.text, start: m.start, end: m.end, srcStart: a.start });
+    }
+  };
   for (const [i, w] of transcript.words.entries()) {
+    if (opts.hiddenWords?.has(i)) {
+      pushAdded(i);
+      continue;
+    }
     const shown = opts.displayTimes?.get(i);
     const m = map.mapWord(shown !== undefined ? { ...(w as Word), ...shown } : (w as Word));
     // `w.start` is source time, `m.start` output — both are needed, and only
@@ -368,6 +403,7 @@ export function buildCaptionLines(
         ...(scale !== undefined && scale > 1 ? { emphasisScale: scale } : {}),
       });
     }
+    pushAdded(i);
   }
 
   if (!choreography) {

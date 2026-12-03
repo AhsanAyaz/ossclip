@@ -72,6 +72,24 @@ describe("buildCutlist", () => {
     expect(removed).toBeCloseTo(1.6 - 0.22, 5);
   });
 
+  it("tight closes the hesitations aggressive leaves in", () => {
+    // ATS take, 2026-12-03: eleven 0.3–0.7 s hesitations ("which … is sort
+    // of") survived standard and six survived aggressive (pauseMin 0.5) —
+    // the speaker "stops and then continues". A reel wants them closed.
+    const { transcript, analysis, duration } = setup([
+      ["which", 0.3, 0.4],
+      ["is", 0.3, 0],
+    ]);
+    const agg = buildCutlist({ transcript, analysis, duration, level: "aggressive" });
+    const tight = buildCutlist({ transcript, analysis, duration, level: "tight" });
+    expect(agg.filter((s) => s.kind === "remove")).toHaveLength(0);
+    const removed = tight.filter((s) => s.kind === "remove");
+    expect(removed).toHaveLength(1);
+    expect(removed[0]!.reason).toBe("pause");
+    // 0.18 s of the pause is left: enough for the word's release and the next attack.
+    expect(new TimeMap(tight).outputDuration).toBeCloseTo(duration - (0.4 - 0.18), 6);
+  });
+
   it("leaves short pauses alone at standard, cuts them at aggressive", () => {
     const { transcript, analysis, duration } = setup([
       ["a", 0.3, 0.6], // 0.6 s pause: below standard's 0.7, above aggressive's 0.5
@@ -440,6 +458,96 @@ describe("§124's fold does not eat a filler light promises to keep (fix wave fi
  * removal is a `retake` cut; silence/silence worded gaps keep the full §124
  * protection.
  */
+describe("wordless audio wedged after a take cut (MAX_WORDLESS_AFTER_TAKE_CUT, 2026-12-03)", () => {
+  /**
+   * The ATS shape: a retake cut ends at 4.0, something audible the transcript
+   * has no word for (a spoken "blooper") runs to `debrisEnd`, then a pause
+   * the pause rule cuts, then the good take.
+   */
+  function unstampedAfterRetake(debrisEnd: number, extra: Word[] = []) {
+    const words: Word[] = [
+      { text: "keep", start: 0, end: 0.4 },
+      { text: "Wrong", start: 1.0, end: 1.4 },
+      { text: "take.", start: 1.4, end: 1.8 },
+      ...extra,
+      { text: "good", start: 7.0, end: 7.4 },
+      { text: "after.", start: 7.4, end: 7.8 },
+    ];
+    const transcript: Transcript = { language: "en", words };
+    const duration = 7.8;
+    const silences: Span[] = [{ start: debrisEnd, end: 6.9 }];
+    const analysis = analyze(transcript, silences, duration);
+    const retakes = [{ startWord: 1, endWord: 2, startSec: 1.0, endSec: 4.0 }];
+    return { transcript, analysis, duration, retakes };
+  }
+  const removed = (cutlist: Segment[]) => cutlist.filter((s) => s.kind === "remove");
+
+  it("folds 0.39 s of unstamped audio between a retake cut and a pause cut, at every level that cuts", () => {
+    // 4.0–4.39 has no word. `tight` folds wordless gaps to 0.3 s and the
+    // worded-sliver rule stops at 0.35 s: without the take-cut rule it ships.
+    for (const level of ["light", "standard", "aggressive", "tight"] as const) {
+      const { transcript, analysis, duration, retakes } = unstampedAfterRetake(4.3);
+      const cutlist = buildCutlist({ transcript, analysis, duration, level, retakes });
+      expect(removed(cutlist), level).toHaveLength(1);
+      expect(removed(cutlist)[0]!.srcIn, level).toBeCloseTo(1.0, 6);
+      expect(removed(cutlist)[0]!.srcOut, level).toBeGreaterThan(6);
+    }
+  });
+
+  it("folds for a spoken-marker cut exactly as for an inferred retake", () => {
+    const { transcript, analysis, duration, retakes } = unstampedAfterRetake(4.3);
+    const cutlist = buildCutlist({ transcript, analysis, duration, level: "tight", bloops: retakes });
+    expect(removed(cutlist)).toHaveLength(1);
+  });
+
+  it("still folds after the take cut merged with a LONGER silence and reads `silence`", () => {
+    // 0.4–1.0 is silence before the wrong take; make that pause long enough
+    // to outweigh the take cut so the merged removal's reason flips.
+    const words: Word[] = [
+      { text: "keep", start: 0, end: 0.4 },
+      { text: "Wrong", start: 9.0, end: 9.4 },
+      { text: "take.", start: 9.4, end: 9.8 },
+      { text: "good", start: 13.0, end: 13.4 },
+    ];
+    const transcript: Transcript = { language: "en", words };
+    const duration = 13.4;
+    const silences: Span[] = [{ start: 0.4, end: 9.0 }, { start: 10.6, end: 12.9 }];
+    const analysis = analyze(transcript, silences, duration);
+    const retakes = [{ startWord: 1, endWord: 2, startSec: 9.0, endSec: 10.2 }];
+    const cutlist = buildCutlist({ transcript, analysis, duration, level: "tight", retakes });
+    // One removal from just after "keep" to just before "good": the 0.4 s of
+    // unstamped audio at 10.2–10.6 went with it.
+    expect(removed(cutlist)).toHaveLength(1);
+    expect(removed(cutlist)[0]!.reason).toBe("silence");
+  });
+
+  it("keeps wordless audio longer than a second: that is not a dropped marker", () => {
+    const { transcript, analysis, duration, retakes } = unstampedAfterRetake(5.3);
+    const cutlist = buildCutlist({ transcript, analysis, duration, level: "tight", retakes });
+    expect(removed(cutlist)).toHaveLength(2);
+  });
+
+  it("keeps the gap when the transcript has a word in it", () => {
+    const said: Word = { text: "Honestly", start: 4.0, end: 4.6 };
+    const { transcript, analysis, duration, retakes } = unstampedAfterRetake(4.6, [said]);
+    const cutlist = buildCutlist({ transcript, analysis, duration, level: "tight", retakes });
+    expect(new TimeMap(cutlist).mapWord(said)).not.toBeNull();
+  });
+
+  it("PIN: the same wordless gap between two SILENCE cuts is kept — a breath, a laugh", () => {
+    const words: Word[] = [
+      { text: "keep", start: 0, end: 0.4 },
+      { text: "good", start: 7.0, end: 7.4 },
+    ];
+    const transcript: Transcript = { language: "en", words };
+    const duration = 7.4;
+    const silences: Span[] = [{ start: 0.4, end: 4.0 }, { start: 4.5, end: 6.9 }];
+    const analysis = analyze(transcript, silences, duration);
+    const cutlist = buildCutlist({ transcript, analysis, duration, level: "tight" });
+    expect(removed(cutlist)).toHaveLength(2);
+  });
+});
+
 describe("worded sliver fold next to a retake cut (MIN_KEEP_AFTER_RETAKE, 2026-08-16)", () => {
   /** Retake cut, debris word, then an acoustic pause — the incident's shape. */
   function retakeThenSilence(debris: Word) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findBloopSpans, formatBloopSpan } from "../src/blooper";
+import { findBloopSpans, formatBloopSpan, isBloopMarker } from "../src/blooper";
 import { buildCutlist } from "../src/cutlist";
 import { TimeMap } from "../src/timemap";
 import type { Analysis, Span, Transcript, Word } from "../src/schema";
@@ -404,5 +404,91 @@ describe("blooper spans through buildCutlist", () => {
       bloops: findBloopSpans(t, "blooper"),
     });
     expect(cut).toEqual([{ srcIn: 0, srcOut: duration, kind: "keep" }]);
+  });
+});
+
+/**
+ * Where the next take RESTARTS decides where the cut starts (ATS take,
+ * 2026-12-03). The speaker does not always restart at the start of the
+ * sentence the marker is in: five of that take's eleven marked flubs were cut
+ * wrong by "back to the sentence start" — three left a duplicated sentence in,
+ * two threw a good half-sentence away.
+ */
+describe("findBloopSpans: the restart anchors the cut", () => {
+  const cutText = (t: Transcript): string[] =>
+    findBloopSpans(t, "blooper").map((sp) => t.words.slice(sp.startWord, sp.endWord + 1).map((w) => w.text).join(" "));
+
+  it("reaches back a sentence when the speaker restarts a sentence earlier", () => {
+    // The marker is in a fragment of the NEXT sentence; the retake starts
+    // over from the sentence before it, which therefore shipped twice.
+    const t = speak(
+      "Fine so far. But the reality is that no ATS actually does that. AI blooper. " +
+        "But the reality is that no ATS tool does that. Next point.",
+    );
+    expect(cutText(t)).toEqual(["But the reality is that no ATS actually does that. AI blooper."]);
+  });
+
+  it("cuts only from where the retake picks up inside a long sentence", () => {
+    // One unpunctuated ASR sentence: a good list, then the flub. Cutting to
+    // the sentence start removed the list — 23 s of good take.
+    const t = speak(
+      "Opening line. And usually rejections come from questions like experience, authorization, location, " +
+        "and the tool is usually parsing failures, Not really what you said in the heading, blooper. " +
+        "Not really in the beginning of your resume.",
+    );
+    expect(cutText(t)).toEqual(["Not really what you said in the heading, blooper."]);
+  });
+
+  it("finds the restart mid-sentence without a comma when three words agree", () => {
+    const t = speak(
+      "I compiled a free guide which includes all these myths so you can give your agents to blooper " +
+        "so you can give your agents that and get it fixed.",
+    );
+    expect(cutText(t)).toEqual(["so you can give your agents to blooper"]);
+  });
+
+  it("chains restarts that each go back to the same lead-in sentence", () => {
+    const t = speak(
+      "Robots reject resumes. Well that's not really true. In reality ATS is a tracking tool, blooper. " +
+        "Well, that's not true. ATS is essentially a tracking blooper. " +
+        "Well, that's not true. And ATS is a tracking database.",
+    );
+    const spans = findBloopSpans(t, "blooper");
+    expect(spans).toHaveLength(1);
+    expect(spans[0]!.markers).toBe(2);
+    const kept = t.words.filter((_, i) => i < spans[0]!.startWord || i > spans[0]!.endWord).map((w) => w.text).join(" ");
+    expect(kept).toBe("Robots reject resumes. Well, that's not true. And ATS is a tracking database.");
+  });
+
+  it("says in the report line that the restart moved the start", () => {
+    const t = speak("Fine so far. But the reality is nobody does that. AI blooper. But the reality is nobody does it.");
+    expect(formatBloopSpan(t, findBloopSpans(t, "blooper")[0]!)).toContain("starts where the retake picks up");
+  });
+
+  it("keeps the sentence-start rule when the retake shares no opening with what came before", () => {
+    const t = speak("This is fine. I meant to say something else blooper. Totally different words follow here.");
+    expect(cutText(t)).toEqual(["I meant to say something else blooper."]);
+  });
+
+  it("does not take two shared words in the middle of a clause as a restart", () => {
+    // "of the" recurs by chance; without a clause boundary before it, two
+    // words are not evidence of a restart.
+    const t = speak("Start here. The first part of the plan was wrong blooper. Of the plans I like this one.");
+    expect(cutText(t)).toEqual(["The first part of the plan was wrong blooper."]);
+  });
+});
+
+
+describe("isBloopMarker", () => {
+  it("takes what findBloopSpans takes: the word, its punctuation, a mishearing", () => {
+    expect(isBloopMarker("blooper", "blooper")).toBe(true);
+    expect(isBloopMarker("Blooper.", "blooper")).toBe(true);
+    expect(isBloopMarker("looper", "blooper")).toBe(true);
+  });
+
+  it("refuses other words, the plural, and a blank marker", () => {
+    expect(isBloopMarker("builds", "blooper")).toBe(false);
+    expect(isBloopMarker("bloopers", "blooper")).toBe(false);
+    expect(isBloopMarker("blooper", "  ")).toBe(false);
   });
 });
